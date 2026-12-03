@@ -16,12 +16,12 @@ public:
 
 private:
     void timerCallback() override;
-    void refreshAnalysis();
+    void refreshAnalysis(bool focusResults = false);
     juce::String makeAnalysisText() const;
 
     CamiloSpectrumAnalyzerAudioProcessor& audioProcessor;
     juce::Label heading;
-    juce::Label result;
+    juce::TextEditor result;
     juce::TextButton readButton { "Leer análisis (R)" };
     juce::ToggleButton automaticRead { "Actualizar lectura automáticamente" };
 
