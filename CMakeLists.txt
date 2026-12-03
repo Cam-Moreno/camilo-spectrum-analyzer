@@ -25,6 +25,8 @@ juce_add_plugin(CamiloSpectrumAnalyzer
     COPY_PLUGIN_AFTER_BUILD FALSE
 )
 
+juce_generate_juce_header(CamiloSpectrumAnalyzer)
+
 target_sources(CamiloSpectrumAnalyzer PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
