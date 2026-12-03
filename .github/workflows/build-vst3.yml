@@ -15,19 +15,49 @@ jobs:
       - name: Checkout project
         uses: actions/checkout@v4
 
+      - name: Download official NVDA Controller Client
+        shell: pwsh
+        run: |
+          $controllerZip = Join-Path $env:RUNNER_TEMP "nvda-controller-client.zip"
+          $controllerRoot = Join-Path $env:RUNNER_TEMP "nvda-controller-client"
+          Invoke-WebRequest -Uri "https://download.nvaccess.org/releases/stable/nvda_2026.3.2_controllerClient.zip" -OutFile $controllerZip
+          Expand-Archive -Path $controllerZip -DestinationPath $controllerRoot -Force
+          $dllCandidates = Get-ChildItem -Path $controllerRoot -Filter "nvdaControllerClient.dll" -Recurse
+          $controllerDll = $dllCandidates | Where-Object { $_.FullName -match '[\\/]x64[\\/]' } | Select-Object -First 1
+          if ($null -eq $controllerDll) {
+            $controllerDll = $dllCandidates | Select-Object -First 1
+          }
+          if ($null -eq $controllerDll) {
+            Get-ChildItem -Path $controllerRoot -Recurse | Format-List FullName
+            throw "No se encontro nvdaControllerClient.dll en el paquete oficial."
+          }
+          "NVDA_CONTROLLER_DLL=$($controllerDll.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $license = Get-ChildItem -Path $controllerRoot -Filter "license.txt" -Recurse | Select-Object -First 1
+          if ($null -ne $license) {
+            "NVDA_CONTROLLER_LICENSE=$($license.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+
       - name: Configure CMake
         run: cmake -S . -B build -A x64
 
       - name: Build VST3
         run: cmake --build build --config Release --target CamiloSpectrumAnalyzer_VST3 --parallel
 
-      - name: Package plugin
+      - name: Bundle NVDA Controller Client
         shell: pwsh
         run: |
           $plugin = "build/CamiloSpectrumAnalyzer_artefacts/Release/VST3/Camilo Spectrum Analyzer.vst3"
           if (!(Test-Path $plugin)) {
             Get-ChildItem build -Recurse -Filter "*.vst3" | Format-List FullName
-            throw "No se encontró el complemento VST3 compilado."
+            throw "No se encontro el complemento VST3 compilado."
+          }
+          $binaryDirectory = Join-Path $plugin "Contents/x86_64-win"
+          if (!(Test-Path $binaryDirectory)) {
+            throw "No se encontro la carpeta binaria x86_64-win del paquete VST3."
+          }
+          Copy-Item -Path $env:NVDA_CONTROLLER_DLL -Destination (Join-Path $binaryDirectory "nvdaControllerClient.dll") -Force
+          if ($env:NVDA_CONTROLLER_LICENSE -and (Test-Path $env:NVDA_CONTROLLER_LICENSE)) {
+            Copy-Item -Path $env:NVDA_CONTROLLER_LICENSE -Destination (Join-Path $plugin "LICENSE-NVDA-ControllerClient.txt") -Force
           }
           Compress-Archive -Path $plugin -DestinationPath "Camilo-Spectrum-Analyzer-Windows-x64.zip" -Force
 
