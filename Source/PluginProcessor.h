@@ -27,7 +27,7 @@ public:
     void getStateInformation(juce::MemoryBlock&) override {}
     void setStateInformation(const void*, int) override {}
 
-    static constexpr int fftOrder = 11;
+    static constexpr int fftOrder = 14;
     static constexpr int fftSize = 1 << fftOrder;
     static constexpr int spectrumBins = fftSize / 2 + 1;
     float getMagnitude(int bin) const noexcept;
