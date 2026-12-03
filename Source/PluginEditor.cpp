@@ -1,10 +1,84 @@
 #include "PluginEditor.h"
 
+namespace
+{
+struct SpectralPeak
+{
+    double frequency = 0.0;
+    float magnitude = 0.0f;
+    bool valid = false;
+};
+
+SpectralPeak findPeakInBand(const CamiloSpectrumAnalyzerAudioProcessor& processor,
+                            double sampleRate,
+                            double lowHz,
+                            double highHz)
+{
+    constexpr int fftSize = CamiloSpectrumAnalyzerAudioProcessor::fftSize;
+    constexpr int lastAvailableBin = CamiloSpectrumAnalyzerAudioProcessor::spectrumBins - 1;
+
+    const auto binWidth = sampleRate / static_cast<double>(fftSize);
+    const auto firstBin = juce::jlimit(1, lastAvailableBin,
+        static_cast<int>(std::ceil(lowHz / binWidth)));
+    const auto lastBin = juce::jlimit(1, lastAvailableBin,
+        static_cast<int>(std::floor(highHz / binWidth)));
+
+    if (firstBin > lastBin)
+        return {};
+
+    int strongestBin = firstBin;
+    float strongestMagnitude = 0.0f;
+
+    for (int bin = firstBin; bin <= lastBin; ++bin)
+    {
+        const auto magnitude = processor.getMagnitude(bin);
+        if (magnitude > strongestMagnitude)
+        {
+            strongestMagnitude = magnitude;
+            strongestBin = bin;
+        }
+    }
+
+    if (strongestMagnitude <= 0.000001f)
+        return {};
+
+    // Parabolic interpolation on logarithmic magnitudes estimates the peak
+    // between FFT bins and improves frequency readout for stable tonal signals.
+    double offset = 0.0;
+    if (strongestBin > 1 && strongestBin < lastAvailableBin)
+    {
+        const auto left = std::log(juce::jmax(processor.getMagnitude(strongestBin - 1), 1.0e-12f));
+        const auto centre = std::log(juce::jmax(strongestMagnitude, 1.0e-12f));
+        const auto right = std::log(juce::jmax(processor.getMagnitude(strongestBin + 1), 1.0e-12f));
+        const auto denominator = left - (2.0 * centre) + right;
+
+        if (std::abs(denominator) > 1.0e-12)
+            offset = juce::jlimit(-0.5, 0.5, 0.5 * (left - right) / denominator);
+    }
+
+    const auto frequency = (static_cast<double>(strongestBin) + offset) * binWidth;
+    return { frequency, strongestMagnitude, true };
+}
+
+juce::String describePeak(const SpectralPeak& peak, int fftSize)
+{
+    if (!peak.valid)
+        return "No se detecta un pico claro en esta banda.";
+
+    // Hann-window coherent-gain correction, expressed as an approximate dBFS peak.
+    const auto amplitude = (4.0f * peak.magnitude) / static_cast<float>(fftSize);
+    const auto levelDb = juce::Decibels::gainToDecibels(amplitude, -120.0f);
+
+    return juce::String(peak.frequency, 2) + " hercios; nivel aproximado "
+         + juce::String(levelDb, 1) + " dBFS.";
+}
+}
+
 CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessorEditor(
     CamiloSpectrumAnalyzerAudioProcessor& processor)
     : AudioProcessorEditor(&processor), audioProcessor(processor)
 {
-    setSize(560, 300);
+    setSize(600, 390);
     setWantsKeyboardFocus(true);
     addKeyListener(this);
 
@@ -14,20 +88,28 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     heading.setDescription("Camilo Spectrum Analyzer");
     addAndMakeVisible(heading);
 
-    result.setText("Pulsa Leer análisis para consultar la señal.", juce::dontSendNotification);
-    result.setFont(juce::Font(17.0f));
-    result.setJustificationType(juce::Justification::centredLeft);
-    result.setTitle("Resultado del análisis");
-    result.setDescription("Frecuencia dominante y nivel estimado en decibelios");
+    result.setMultiLine(true);
+    result.setReadOnly(true);
+    result.setScrollbarsShown(true);
+    result.setCaretVisible(false);
+    result.setWantsKeyboardFocus(true);
+    result.setTitle("Resultados del análisis");
+    result.setDescription("Resultados legibles con lector de pantalla. Pulsa el botón Leer análisis para actualizar y consultar los resultados.");
+    result.setText("Pulsa Leer análisis para consultar las frecuencias dominantes de graves, medios y agudos.",
+                   juce::dontSendNotification);
+    result.setFont(juce::Font(16.0f));
+    result.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff171a1f));
+    result.setColour(juce::TextEditor::textColourId, juce::Colours::white);
+    result.setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff687789));
     addAndMakeVisible(result);
 
     readButton.setTitle("Leer análisis");
-    readButton.setDescription("Lee la frecuencia dominante y el nivel de la señal. También puedes pulsar la tecla R.");
-    readButton.onClick = [this] { refreshAnalysis(); };
+    readButton.setDescription("Actualiza los resultados y mueve el foco al texto para que puedas leerlo con NVDA. También puedes pulsar la tecla R.");
+    readButton.onClick = [this] { refreshAnalysis(true); };
     addAndMakeVisible(readButton);
 
     automaticRead.setTitle("Actualizar lectura automáticamente");
-    automaticRead.setDescription("Actualiza el texto del resultado cada segundo. No fuerza anuncios de voz del lector de pantalla.");
+    automaticRead.setDescription("Actualiza los resultados cada segundo. No cambia el foco ni fuerza anuncios de voz.");
     automaticRead.onClick = [this]
     {
         if (automaticRead.getToggleState())
@@ -49,49 +131,44 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::resized()
 {
     auto area = getLocalBounds().reduced(24);
     heading.setBounds(area.removeFromTop(48));
-    area.removeFromTop(18);
-    readButton.setBounds(area.removeFromTop(42).removeFromLeft(220));
     area.removeFromTop(12);
+    readButton.setBounds(area.removeFromTop(42).removeFromLeft(220));
+    area.removeFromTop(8);
     automaticRead.setBounds(area.removeFromTop(36));
-    area.removeFromTop(18);
-    result.setBounds(area.removeFromTop(100));
+    area.removeFromTop(12);
+    result.setBounds(area);
 }
 
 juce::String CamiloSpectrumAnalyzerAudioProcessorEditor::makeAnalysisText() const
 {
     const auto sampleRate = audioProcessor.getSampleRateForDisplay();
-    const auto binWidth = sampleRate / static_cast<double>(CamiloSpectrumAnalyzerAudioProcessor::fftSize);
-    const auto firstBin = juce::jmax(1, static_cast<int>(std::ceil(20.0 / binWidth)));
-    const auto lastBin = juce::jmin(CamiloSpectrumAnalyzerAudioProcessor::spectrumBins - 1,
-                                    static_cast<int>(20000.0 / binWidth));
+    const auto bass = findPeakInBand(audioProcessor, sampleRate, 20.0, 250.0);
+    const auto mids = findPeakInBand(audioProcessor, sampleRate, 250.0, 4000.0);
+    const auto highs = findPeakInBand(audioProcessor, sampleRate, 4000.0, 20000.0);
 
-    int strongestBin = firstBin;
-    float strongestMagnitude = 0.0f;
-    for (int bin = firstBin; bin <= lastBin; ++bin)
-    {
-        const auto magnitude = audioProcessor.getMagnitude(bin);
-        if (magnitude > strongestMagnitude)
-        {
-            strongestMagnitude = magnitude;
-            strongestBin = bin;
-        }
-    }
-
-    if (strongestMagnitude <= 0.000001f)
-        return "No se detecta señal por encima del umbral.";
-
-    const auto frequency = static_cast<double>(strongestBin) * binWidth;
-    const auto linearAmplitude = (2.0f * strongestMagnitude) /
-                                static_cast<float>(CamiloSpectrumAnalyzerAudioProcessor::fftSize);
-    const auto levelDb = juce::Decibels::gainToDecibels(linearAmplitude, -100.0f);
-
-    return "Frecuencia dominante: " + juce::String(frequency, 1) + " hercios. "
-         + "Nivel estimado: " + juce::String(levelDb, 1) + " dBFS.";
+    juce::String text;
+    text << "ANALISIS DE FRECUENCIAS\n"
+         << "Resolucion FFT: " << juce::String(sampleRate / CamiloSpectrumAnalyzerAudioProcessor::fftSize, 3)
+         << " hercios por bin.\n\n"
+         << "GRAVES, de 20 a 250 Hz: "
+         << describePeak(bass, CamiloSpectrumAnalyzerAudioProcessor::fftSize) << "\n\n"
+         << "MEDIOS, de 250 Hz a 4 kHz: "
+         << describePeak(mids, CamiloSpectrumAnalyzerAudioProcessor::fftSize) << "\n\n"
+         << "AGUDOS, de 4 a 20 kHz: "
+         << describePeak(highs, CamiloSpectrumAnalyzerAudioProcessor::fftSize) << "\n\n"
+         << "Nota: son picos dominantes del espectro, no necesariamente la frecuencia fundamental. "
+         << "Los niveles son estimaciones y dependen de la señal y del enrutamiento del DAW.";
+    return text;
 }
 
-void CamiloSpectrumAnalyzerAudioProcessorEditor::refreshAnalysis()
+void CamiloSpectrumAnalyzerAudioProcessorEditor::refreshAnalysis(bool focusResults)
 {
     result.setText(makeAnalysisText(), juce::sendNotification);
+    if (focusResults)
+    {
+        result.grabKeyboardFocus();
+        result.moveCaretToStart();
+    }
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::timerCallback()
@@ -105,7 +182,7 @@ bool CamiloSpectrumAnalyzerAudioProcessorEditor::keyPressed(const juce::KeyPress
 {
     if (key.getTextCharacter() == 'r' || key.getTextCharacter() == 'R')
     {
-        refreshAnalysis();
+        refreshAnalysis(true);
         return true;
     }
     return false;
