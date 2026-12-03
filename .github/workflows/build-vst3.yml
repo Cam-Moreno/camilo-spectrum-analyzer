@@ -1,0 +1,40 @@
+name: Build VST3
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -S . -B build -A x64
+
+      - name: Build VST3
+        run: cmake --build build --config Release --target CamiloSpectrumAnalyzer_VST3 --parallel
+
+      - name: Package plugin
+        shell: pwsh
+        run: |
+          $plugin = "build/CamiloSpectrumAnalyzer_artefacts/Release/VST3/Camilo Spectrum Analyzer.vst3"
+          if (!(Test-Path $plugin)) {
+            Get-ChildItem build -Recurse -Filter "*.vst3" | Format-List FullName
+            throw "No se encontró el complemento VST3 compilado."
+          }
+          Compress-Archive -Path $plugin -DestinationPath "Camilo-Spectrum-Analyzer-Windows-x64.zip" -Force
+
+      - name: Upload VST3 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Camilo-Spectrum-Analyzer-Windows-x64
+          path: Camilo-Spectrum-Analyzer-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
