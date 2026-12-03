@@ -65,7 +65,7 @@ private:
         if (length == 0 || length >= modulePath.size())
             return false;
 
-        const juce::File pluginBinary(juce::String::fromWideChar(modulePath.data()));
+        const juce::File pluginBinary(juce::String(modulePath.data()));
         const auto dllFile = pluginBinary.getSiblingFile("nvdaControllerClient.dll");
         library = LoadLibraryW(dllFile.getFullPathName().toWideCharPointer());
 
