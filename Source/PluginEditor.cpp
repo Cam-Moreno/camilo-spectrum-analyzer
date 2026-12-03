@@ -19,7 +19,6 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     result.setJustificationType(juce::Justification::centredLeft);
     result.setTitle("Resultado del análisis");
     result.setDescription("Frecuencia dominante y nivel estimado en decibelios");
-    result.setMinimum水平Scale(1.0f);
     addAndMakeVisible(result);
 
     readButton.setTitle("Leer análisis");
