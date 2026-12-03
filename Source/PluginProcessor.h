@@ -27,17 +27,24 @@ public:
     void getStateInformation(juce::MemoryBlock&) override {}
     void setStateInformation(const void*, int) override {}
 
-    static constexpr int fftOrder = 14;
+    static constexpr int fftOrder = 15;
     static constexpr int fftSize = 1 << fftOrder;
+    static constexpr int hopSize = fftSize / 4;
     static constexpr int spectrumBins = fftSize / 2 + 1;
+
     float getMagnitude(int bin) const noexcept;
-    double getSampleRateForDisplay() const noexcept { return currentSampleRate.load(); }
+    double getSampleRateForDisplay() const noexcept { return currentSampleRate.load(std::memory_order_relaxed); }
 
 private:
+    void analyseFrame() noexcept;
+
     juce::dsp::FFT fft { fftOrder };
     juce::dsp::WindowingFunction<float> window { fftSize, juce::dsp::WindowingFunction<float>::hann };
-    std::array<float, fftSize> fifo {};
+    std::array<float, fftSize> leftFifo {};
+    std::array<float, fftSize> rightFifo {};
     std::array<float, fftSize * 2> fftData {};
+    std::array<float, spectrumBins> leftSpectrum {};
+    std::array<float, spectrumBins> averagedSpectrum {};
     std::array<std::atomic<float>, spectrumBins> magnitudes {};
     int fifoIndex = 0;
     std::atomic<double> currentSampleRate { 44100.0 };
