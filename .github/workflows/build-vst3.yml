@@ -25,9 +25,6 @@ jobs:
           $dllCandidates = Get-ChildItem -Path $controllerRoot -Filter "nvdaControllerClient.dll" -Recurse
           $controllerDll = $dllCandidates | Where-Object { $_.FullName -match '[\\/]x64[\\/]' } | Select-Object -First 1
           if ($null -eq $controllerDll) {
-            $controllerDll = $dllCandidates | Select-Object -First 1
-          }
-          if ($null -eq $controllerDll) {
             Get-ChildItem -Path $controllerRoot -Recurse | Format-List FullName
             throw "No se encontro nvdaControllerClient.dll en el paquete oficial."
           }
