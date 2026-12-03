@@ -167,7 +167,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::refreshAnalysis(bool focusResul
     if (focusResults)
     {
         result.grabKeyboardFocus();
-        result.moveCaretToStart();
+        result.setCaretPosition(0);
     }
 }
 
