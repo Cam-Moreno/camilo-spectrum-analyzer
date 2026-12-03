@@ -2,6 +2,7 @@
 #include <cmath>
 #include <algorithm>
 #include <array>
+#include <functional>
 
 #if JUCE_WINDOWS
  #ifndef NOMINMAX
