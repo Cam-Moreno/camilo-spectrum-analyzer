@@ -1,4 +1,14 @@
 #include "PluginEditor.h"
+#include <cmath>
+#include <algorithm>
+#include <array>
+
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
 
 namespace
 {
@@ -9,19 +19,101 @@ struct SpectralPeak
     bool valid = false;
 };
 
+#if JUCE_WINDOWS
+void nvdaModuleAnchor() {}
+
+class NvdaSpeaker
+{
+public:
+    ~NvdaSpeaker()
+    {
+        if (library != nullptr)
+            FreeLibrary(library);
+    }
+
+    bool speak(const juce::String& message)
+    {
+        if (!load())
+            return false;
+
+        if (testIfRunning() != 0)
+            return false;
+
+        return speakText(message.toWideCharPointer()) == 0;
+    }
+
+private:
+    using TestIfRunningFunction = long (__cdecl*)();
+    using SpeakTextFunction = long (__cdecl*)(const wchar_t*);
+
+    bool load()
+    {
+        if (library != nullptr)
+            return testIfRunning != nullptr && speakText != nullptr;
+
+        HMODULE pluginModule = nullptr;
+        const auto address = reinterpret_cast<LPCWSTR>(&nvdaModuleAnchor);
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                                | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                address, &pluginModule))
+            return false;
+
+        std::array<wchar_t, 32768> modulePath {};
+        const auto length = GetModuleFileNameW(pluginModule, modulePath.data(),
+                                               static_cast<DWORD>(modulePath.size()));
+        if (length == 0 || length >= modulePath.size())
+            return false;
+
+        const juce::File pluginBinary(juce::String::fromWideChar(modulePath.data()));
+        const auto dllFile = pluginBinary.getSiblingFile("nvdaControllerClient.dll");
+        library = LoadLibraryW(dllFile.getFullPathName().toWideCharPointer());
+
+        if (library == nullptr)
+            return false;
+
+        testIfRunning = reinterpret_cast<TestIfRunningFunction>(
+            GetProcAddress(library, "nvdaController_testIfRunning"));
+        speakText = reinterpret_cast<SpeakTextFunction>(
+            GetProcAddress(library, "nvdaController_speakText"));
+
+        if (testIfRunning == nullptr || speakText == nullptr)
+        {
+            FreeLibrary(library);
+            library = nullptr;
+            return false;
+        }
+
+        return true;
+    }
+
+    HMODULE library = nullptr;
+    TestIfRunningFunction testIfRunning = nullptr;
+    SpeakTextFunction speakText = nullptr;
+};
+
+NvdaSpeaker& getNvdaSpeaker()
+{
+    static NvdaSpeaker speaker;
+    return speaker;
+}
+#endif
+
 SpectralPeak findPeakInBand(const CamiloSpectrumAnalyzerAudioProcessor& processor,
                             double sampleRate,
                             double lowHz,
                             double highHz)
 {
-    constexpr int fftSize = CamiloSpectrumAnalyzerAudioProcessor::fftSize;
     constexpr int lastAvailableBin = CamiloSpectrumAnalyzerAudioProcessor::spectrumBins - 1;
+    const auto nyquist = sampleRate * 0.5;
+    const auto effectiveHigh = juce::jmin(highHz, nyquist);
+    if (effectiveHigh <= lowHz || sampleRate <= 0.0)
+        return {};
 
-    const auto binWidth = sampleRate / static_cast<double>(fftSize);
+    const auto binWidth = sampleRate / static_cast<double>(CamiloSpectrumAnalyzerAudioProcessor::fftSize);
     const auto firstBin = juce::jlimit(1, lastAvailableBin,
         static_cast<int>(std::ceil(lowHz / binWidth)));
     const auto lastBin = juce::jlimit(1, lastAvailableBin,
-        static_cast<int>(std::floor(highHz / binWidth)));
+        static_cast<int>(std::floor(effectiveHigh / binWidth)));
 
     if (firstBin > lastBin)
         return {};
@@ -39,17 +131,17 @@ SpectralPeak findPeakInBand(const CamiloSpectrumAnalyzerAudioProcessor& processo
         }
     }
 
-    if (strongestMagnitude <= 0.000001f)
+    if (strongestMagnitude <= 1.0e-9f)
         return {};
 
-    // Parabolic interpolation on logarithmic magnitudes estimates the peak
-    // between FFT bins and improves frequency readout for stable tonal signals.
+    // Three-point parabolic interpolation in the log-magnitude domain.
+    // This estimates the centre of a stable spectral peak between FFT bins.
     double offset = 0.0;
     if (strongestBin > 1 && strongestBin < lastAvailableBin)
     {
-        const auto left = std::log(juce::jmax(processor.getMagnitude(strongestBin - 1), 1.0e-12f));
-        const auto centre = std::log(juce::jmax(strongestMagnitude, 1.0e-12f));
-        const auto right = std::log(juce::jmax(processor.getMagnitude(strongestBin + 1), 1.0e-12f));
+        const auto left = std::log(juce::jmax(processor.getMagnitude(strongestBin - 1), 1.0e-20f));
+        const auto centre = std::log(juce::jmax(strongestMagnitude, 1.0e-20f));
+        const auto right = std::log(juce::jmax(processor.getMagnitude(strongestBin + 1), 1.0e-20f));
         const auto denominator = left - (2.0 * centre) + right;
 
         if (std::abs(denominator) > 1.0e-12)
@@ -60,17 +152,25 @@ SpectralPeak findPeakInBand(const CamiloSpectrumAnalyzerAudioProcessor& processo
     return { frequency, strongestMagnitude, true };
 }
 
-juce::String describePeak(const SpectralPeak& peak, int fftSize)
+juce::String describePeak(const SpectralPeak& peak)
 {
     if (!peak.valid)
-        return "No se detecta un pico claro en esta banda.";
+        return "No se detecta un pico por encima del umbral de análisis.";
 
-    // Hann-window coherent-gain correction, expressed as an approximate dBFS peak.
+    // Hann coherent-gain correction: 4/N converts the unnormalised FFT
+    // magnitude to an approximate peak amplitude for a bin-centred sine.
+    constexpr auto fftSize = CamiloSpectrumAnalyzerAudioProcessor::fftSize;
     const auto amplitude = (4.0f * peak.magnitude) / static_cast<float>(fftSize);
     const auto levelDb = juce::Decibels::gainToDecibels(amplitude, -120.0f);
 
-    return juce::String(peak.frequency, 2) + " hercios; nivel aproximado "
+    return juce::String(peak.frequency, 2) + " hercios. Nivel estimado: "
          + juce::String(levelDb, 1) + " dBFS.";
+}
+
+juce::String makeBandReport(const juce::String& bandName,
+                            const SpectralPeak& peak)
+{
+    return bandName + ": " + describePeak(peak);
 }
 }
 
@@ -78,46 +178,47 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     CamiloSpectrumAnalyzerAudioProcessor& processor)
     : AudioProcessorEditor(&processor), audioProcessor(processor)
 {
-    setSize(600, 390);
+    setSize(720, 430);
     setWantsKeyboardFocus(true);
     addKeyListener(this);
 
     heading.setText("Camilo Spectrum Analyzer", juce::dontSendNotification);
     heading.setFont(juce::Font(22.0f, juce::Font::bold));
     heading.setTitle("Nombre del complemento");
-    heading.setDescription("Camilo Spectrum Analyzer");
+    heading.setDescription("Analizador de espectro con lectura directa mediante NVDA.");
     addAndMakeVisible(heading);
+
+    const auto configureButton = [this](juce::TextButton& button,
+                                        const juce::String& title,
+                                        const juce::String& description,
+                                        std::function<void()> callback)
+    {
+        button.setTitle(title);
+        button.setDescription(description);
+        button.onClick = std::move(callback);
+        addAndMakeVisible(button);
+    };
+
+    configureButton(bassButton, "Leer graves", "Lee con NVDA el pico dominante entre 20 y 250 hercios. Tecla F1.",
+                    [this] { readBass(); });
+    configureButton(midsButton, "Leer medios", "Lee con NVDA el pico dominante entre 250 hercios y 4 kilohercios. Tecla F2.",
+                    [this] { readMids(); });
+    configureButton(highsButton, "Leer agudos", "Lee con NVDA el pico dominante desde 4 kilohercios hasta Nyquist. Tecla F3.",
+                    [this] { readHighs(); });
+    configureButton(fullButton, "Leer informe completo", "Lee con NVDA los tres picos dominantes. Tecla F4.",
+                    [this] { readFullReport(); });
 
     result.setMultiLine(true);
     result.setReadOnly(true);
     result.setScrollbarsShown(true);
     result.setCaretVisible(false);
-    result.setWantsKeyboardFocus(true);
+    result.setWantsKeyboardFocus(false);
     result.setTitle("Resultados del análisis");
-    result.setDescription("Resultados legibles con lector de pantalla. Pulsa el botón Leer análisis para actualizar y consultar los resultados.");
-    result.setText("Pulsa Leer análisis para consultar las frecuencias dominantes de graves, medios y agudos.",
+    result.setDescription("Resumen textual de los últimos resultados. Para escucharlos usa F1, F2, F3 o F4.");
+    result.setText("F1: graves. F2: medios. F3: agudos. F4: informe completo.",
                    juce::dontSendNotification);
-    result.setFont(juce::Font(16.0f));
-    result.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff171a1f));
-    result.setColour(juce::TextEditor::textColourId, juce::Colours::white);
-    result.setColour(juce::TextEditor::outlineColourId, juce::Colour(0xff687789));
+    result.setFont(juce::Font(15.0f));
     addAndMakeVisible(result);
-
-    readButton.setTitle("Leer análisis");
-    readButton.setDescription("Actualiza los resultados y mueve el foco al texto para que puedas leerlo con NVDA. También puedes pulsar la tecla R.");
-    readButton.onClick = [this] { refreshAnalysis(true); };
-    addAndMakeVisible(readButton);
-
-    automaticRead.setTitle("Actualizar lectura automáticamente");
-    automaticRead.setDescription("Actualiza los resultados cada segundo. No cambia el foco ni fuerza anuncios de voz.");
-    automaticRead.onClick = [this]
-    {
-        if (automaticRead.getToggleState())
-            refreshAnalysis();
-    };
-    addAndMakeVisible(automaticRead);
-
-    startTimerHz(2);
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::paint(juce::Graphics& g)
@@ -132,9 +233,13 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::resized()
     auto area = getLocalBounds().reduced(24);
     heading.setBounds(area.removeFromTop(48));
     area.removeFromTop(12);
-    readButton.setBounds(area.removeFromTop(42).removeFromLeft(220));
-    area.removeFromTop(8);
-    automaticRead.setBounds(area.removeFromTop(36));
+    bassButton.setBounds(area.removeFromTop(42));
+    area.removeFromTop(7);
+    midsButton.setBounds(area.removeFromTop(42));
+    area.removeFromTop(7);
+    highsButton.setBounds(area.removeFromTop(42));
+    area.removeFromTop(7);
+    fullButton.setBounds(area.removeFromTop(42));
     area.removeFromTop(12);
     result.setBounds(area);
 }
@@ -144,45 +249,101 @@ juce::String CamiloSpectrumAnalyzerAudioProcessorEditor::makeAnalysisText() cons
     const auto sampleRate = audioProcessor.getSampleRateForDisplay();
     const auto bass = findPeakInBand(audioProcessor, sampleRate, 20.0, 250.0);
     const auto mids = findPeakInBand(audioProcessor, sampleRate, 250.0, 4000.0);
-    const auto highs = findPeakInBand(audioProcessor, sampleRate, 4000.0, 20000.0);
+    const auto highs = findPeakInBand(audioProcessor, sampleRate, 4000.0, sampleRate * 0.5);
 
     juce::String text;
     text << "ANALISIS DE FRECUENCIAS\n"
-         << "Resolucion FFT: " << juce::String(sampleRate / CamiloSpectrumAnalyzerAudioProcessor::fftSize, 3)
-         << " hercios por bin.\n\n"
-         << "GRAVES, de 20 a 250 Hz: "
-         << describePeak(bass, CamiloSpectrumAnalyzerAudioProcessor::fftSize) << "\n\n"
-         << "MEDIOS, de 250 Hz a 4 kHz: "
-         << describePeak(mids, CamiloSpectrumAnalyzerAudioProcessor::fftSize) << "\n\n"
-         << "AGUDOS, de 4 a 20 kHz: "
-         << describePeak(highs, CamiloSpectrumAnalyzerAudioProcessor::fftSize) << "\n\n"
-         << "Nota: son picos dominantes del espectro, no necesariamente la frecuencia fundamental. "
-         << "Los niveles son estimaciones y dependen de la señal y del enrutamiento del DAW.";
+         << "Frecuencia de muestreo: " << juce::String(sampleRate, 0) << " hercios.\n"
+         << "FFT: 32768 muestras; resolucion nominal: "
+         << juce::String(sampleRate / CamiloSpectrumAnalyzerAudioProcessor::fftSize, 3)
+         << " hercios por bin; solapamiento: 75 por ciento.\n\n"
+         << makeBandReport("GRAVES, 20 a 250 Hz", bass) << "\n\n"
+         << makeBandReport("MEDIOS, 250 Hz a 4 kHz", mids) << "\n\n"
+         << makeBandReport("AGUDOS, 4 kHz a Nyquist", highs) << "\n\n"
+         << "Los canales izquierdo y derecho se analizan por separado y se combinan por potencia. "
+         << "Los picos dominantes no equivalen necesariamente a la frecuencia fundamental. "
+         << "La precision depende del contenido, ruido, transitorios y frecuencia de muestreo.";
     return text;
 }
 
-void CamiloSpectrumAnalyzerAudioProcessorEditor::refreshAnalysis(bool focusResults)
+void CamiloSpectrumAnalyzerAudioProcessorEditor::refreshAnalysis()
 {
-    result.setText(makeAnalysisText(), juce::sendNotification);
-    if (focusResults)
-    {
-        result.grabKeyboardFocus();
-        result.setCaretPosition(0);
-    }
+    result.setText(makeAnalysisText(), juce::dontSendNotification);
 }
 
-void CamiloSpectrumAnalyzerAudioProcessorEditor::timerCallback()
+void CamiloSpectrumAnalyzerAudioProcessorEditor::readBass()
 {
-    if (automaticRead.getToggleState())
-        refreshAnalysis();
+    const auto peak = findPeakInBand(audioProcessor, audioProcessor.getSampleRateForDisplay(), 20.0, 250.0);
+    const auto message = makeBandReport("Graves", peak);
+#if JUCE_WINDOWS
+    if (!getNvdaSpeaker().speak(message))
+        juce::Logger::writeToLog("No se pudo comunicar con NVDA. Comprueba que NVDA este abierto y que nvdaControllerClient.dll este junto al plugin.");
+#else
+    juce::Logger::writeToLog("La lectura directa de NVDA solo esta disponible en Windows.");
+#endif
+    refreshAnalysis();
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::readMids()
+{
+    const auto peak = findPeakInBand(audioProcessor, audioProcessor.getSampleRateForDisplay(), 250.0, 4000.0);
+    const auto message = makeBandReport("Medios", peak);
+#if JUCE_WINDOWS
+    if (!getNvdaSpeaker().speak(message))
+        juce::Logger::writeToLog("No se pudo comunicar con NVDA. Comprueba que NVDA este abierto y que nvdaControllerClient.dll este junto al plugin.");
+#else
+    juce::Logger::writeToLog("La lectura directa de NVDA solo esta disponible en Windows.");
+#endif
+    refreshAnalysis();
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::readHighs()
+{
+    const auto sampleRate = audioProcessor.getSampleRateForDisplay();
+    const auto peak = findPeakInBand(audioProcessor, sampleRate, 4000.0, sampleRate * 0.5);
+    const auto message = makeBandReport("Agudos", peak);
+#if JUCE_WINDOWS
+    if (!getNvdaSpeaker().speak(message))
+        juce::Logger::writeToLog("No se pudo comunicar con NVDA. Comprueba que NVDA este abierto y que nvdaControllerClient.dll este junto al plugin.");
+#else
+    juce::Logger::writeToLog("La lectura directa de NVDA solo esta disponible en Windows.");
+#endif
+    refreshAnalysis();
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::readFullReport()
+{
+    const auto report = makeAnalysisText();
+#if JUCE_WINDOWS
+    if (!getNvdaSpeaker().speak(report))
+        juce::Logger::writeToLog("No se pudo comunicar con NVDA. Comprueba que NVDA este abierto y que nvdaControllerClient.dll este junto al plugin.");
+#else
+    juce::Logger::writeToLog("La lectura directa de NVDA solo esta disponible en Windows.");
+#endif
+    refreshAnalysis();
 }
 
 bool CamiloSpectrumAnalyzerAudioProcessorEditor::keyPressed(const juce::KeyPress& key,
                                                               juce::Component*)
 {
-    if (key.getTextCharacter() == 'r' || key.getTextCharacter() == 'R')
+    if (key.getKeyCode() == juce::KeyPress::F1Key)
     {
-        refreshAnalysis(true);
+        readBass();
+        return true;
+    }
+    if (key.getKeyCode() == juce::KeyPress::F2Key)
+    {
+        readMids();
+        return true;
+    }
+    if (key.getKeyCode() == juce::KeyPress::F3Key)
+    {
+        readHighs();
+        return true;
+    }
+    if (key.getKeyCode() == juce::KeyPress::F4Key)
+    {
+        readFullReport();
         return true;
     }
     return false;
