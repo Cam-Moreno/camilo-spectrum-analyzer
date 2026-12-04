@@ -99,10 +99,21 @@ NvdaSpeaker& getNvdaSpeaker()
 }
 #endif
 
+float getMagnitudeForSource(const CamiloSpectrumAnalyzerAudioProcessor& processor,
+                            int bin, int source)
+{
+    if (source == 1)
+        return processor.getHistoryAverageMagnitude(bin);
+    if (source == 2)
+        return processor.getHistoryMaximumMagnitude(bin);
+    return processor.getMagnitude(bin);
+}
+
 SpectralPeak findPeakInBand(const CamiloSpectrumAnalyzerAudioProcessor& processor,
                             double sampleRate,
                             double lowHz,
-                            double highHz)
+                            double highHz,
+                            int source = 0)
 {
     constexpr int lastAvailableBin = CamiloSpectrumAnalyzerAudioProcessor::spectrumBins - 1;
     const auto nyquist = sampleRate * 0.5;
@@ -124,7 +135,7 @@ SpectralPeak findPeakInBand(const CamiloSpectrumAnalyzerAudioProcessor& processo
 
     for (int bin = firstBin; bin <= lastBin; ++bin)
     {
-        const auto magnitude = processor.getMagnitude(bin);
+        const auto magnitude = getMagnitudeForSource(processor, bin, source);
         if (magnitude > strongestMagnitude)
         {
             strongestMagnitude = magnitude;
@@ -140,9 +151,9 @@ SpectralPeak findPeakInBand(const CamiloSpectrumAnalyzerAudioProcessor& processo
     double offset = 0.0;
     if (strongestBin > 1 && strongestBin < lastAvailableBin)
     {
-        const auto left = std::log(juce::jmax(processor.getMagnitude(strongestBin - 1), 1.0e-20f));
+        const auto left = std::log(juce::jmax(getMagnitudeForSource(processor, strongestBin - 1, source), 1.0e-20f));
         const auto centre = std::log(juce::jmax(strongestMagnitude, 1.0e-20f));
-        const auto right = std::log(juce::jmax(processor.getMagnitude(strongestBin + 1), 1.0e-20f));
+        const auto right = std::log(juce::jmax(getMagnitudeForSource(processor, strongestBin + 1, source), 1.0e-20f));
         const auto denominator = left - (2.0 * centre) + right;
 
         if (std::abs(denominator) > 1.0e-12)
@@ -169,7 +180,8 @@ juce::String describePeak(const SpectralPeak& peak)
 }
 
 std::array<SpectralPeak, 10> findTopPeaks(const CamiloSpectrumAnalyzerAudioProcessor& processor,
-                                                   double sampleRate)
+                                                   double sampleRate,
+                                                   int source = 0)
 {
     std::array<SpectralPeak, 10> result {};
     if (sampleRate <= 0.0)
@@ -182,9 +194,9 @@ std::array<SpectralPeak, 10> findTopPeaks(const CamiloSpectrumAnalyzerAudioProce
 
     for (int bin = 2; bin < lastBin; ++bin)
     {
-        const auto left = processor.getMagnitude(bin - 1);
-        const auto centre = processor.getMagnitude(bin);
-        const auto right = processor.getMagnitude(bin + 1);
+        const auto left = getMagnitudeForSource(processor, bin - 1, source);
+        const auto centre = getMagnitudeForSource(processor, bin, source);
+        const auto right = getMagnitudeForSource(processor, bin + 1, source);
         if (centre < 1.0e-9f || centre < left || centre <= right)
             continue;
 
