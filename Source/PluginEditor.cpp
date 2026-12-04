@@ -350,7 +350,7 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     CamiloSpectrumAnalyzerAudioProcessor& processor)
     : AudioProcessorEditor(&processor), audioProcessor(processor)
 {
-    setSize(720, 555);
+    setSize(760, 820);
     setWantsKeyboardFocus(true);
     addKeyListener(this);
 
@@ -395,6 +395,16 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
                     [this] { readCustomFrequency(); });
     configureButton(fundamentalButton, "Detectar nota fundamental", juce::String("Estima la nota fundamental a partir de la serie de arm") + juce::String::charToString(0x00F3) + "nicos. Tecla F7.",
                     [this] { readFundamentalNote(); });
+    configureButton(startHistoryButton, "Iniciar captura nueva", "Borra el historial anterior e inicia una captura de espectro. Tecla F8.",
+                    [this] { startHistoryCapture(); });
+    configureButton(stopHistoryButton, "Detener captura", "Detiene la captura y conserva los datos acumulados. Tecla F9.",
+                    [this] { stopHistoryCapture(); });
+    configureButton(historyReportButton, "Informe del historial", "Lee promedios y picos maximos acumulados por bandas. Tecla F10.",
+                    [this] { readHistoryReport(); });
+    configureButton(historyPeaksButton, "Picos del historial", "Lee los diez picos mas fuertes registrados durante la captura. Tecla F11.",
+                    [this] { readHistoryPeaks(); });
+    configureButton(clearHistoryButton, "Borrar historial", "Borra los datos acumulados y detiene la captura. Tecla F12.",
+                    [this] { clearHistory(); });
 
     result.setMultiLine(true);
     result.setReadOnly(true);
@@ -402,8 +412,8 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     result.setCaretVisible(false);
     result.setWantsKeyboardFocus(false);
     result.setTitle("Resultados del análisis");
-    result.setDescription("Resumen textual de los últimos resultados. F1 a F4 consultan bandas e informe; F5 lee los diez picos; las teclas 1 a 9 y 0 consultan cada posición.");
-    result.setText("F1: graves. F2: medios. F3: agudos. F4: informe completo. F5: lista de diez picos. Teclas 1 a 9 y 0: consultar posiciones 1 a 10.",
+    result.setDescription("Resultados del analisis en vivo o del historial acumulado. F8 inicia una captura nueva, F9 la detiene, F10 lee el informe historico, F11 lee los picos historicos y F12 borra el historial.");
+    result.setText("F1 a F7: consultas en vivo. F8: iniciar captura nueva. F9: detener captura. F10: informe del historial. F11: picos historicos. F12: borrar historial.",
                    juce::dontSendNotification);
     result.setFont(juce::Font(15.0f));
     addAndMakeVisible(result);
@@ -437,7 +447,17 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::resized()
     frequencyButton.setBounds(area.removeFromTop(38));
     area.removeFromTop(6);
     fundamentalButton.setBounds(area.removeFromTop(38));
-    area.removeFromTop(10);
+    area.removeFromTop(5);
+    startHistoryButton.setBounds(area.removeFromTop(34));
+    area.removeFromTop(5);
+    stopHistoryButton.setBounds(area.removeFromTop(34));
+    area.removeFromTop(5);
+    historyReportButton.setBounds(area.removeFromTop(34));
+    area.removeFromTop(5);
+    historyPeaksButton.setBounds(area.removeFromTop(34));
+    area.removeFromTop(5);
+    clearHistoryButton.setBounds(area.removeFromTop(34));
+    area.removeFromTop(8);
     result.setBounds(area);
 }
 
@@ -564,6 +584,113 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readCustomFrequency()
 }
 
 
+void CamiloSpectrumAnalyzerAudioProcessorEditor::startHistoryCapture()
+{
+    audioProcessor.startHistoryCapture();
+    const juce::String message("Captura iniciada. El historial anterior se ha borrado. El analizador acumulara espectros mientras reciba audio.");
+    result.setText(message, juce::dontSendNotification);
+#if JUCE_WINDOWS
+    if (!getNvdaSpeaker().speak(message))
+        juce::Logger::writeToLog("No se pudo comunicar con NVDA al iniciar la captura.");
+#endif
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::stopHistoryCapture()
+{
+    audioProcessor.stopHistoryCapture();
+    const auto frames = audioProcessor.getHistoryFrameCount();
+    const auto sampleRate = audioProcessor.getSampleRateForDisplay();
+    const auto seconds = sampleRate > 0.0
+        ? (static_cast<double>(frames) * CamiloSpectrumAnalyzerAudioProcessor::hopSize / sampleRate)
+        : 0.0;
+    const auto message = juce::String("Captura detenida. Se conservaron ")
+        + juce::String(static_cast<juce::int64>(frames)) + " ventanas de analisis, aproximadamente "
+        + juce::String(seconds, 1) + " segundos de audio.";
+    result.setText(message, juce::dontSendNotification);
+#if JUCE_WINDOWS
+    if (!getNvdaSpeaker().speak(message))
+        juce::Logger::writeToLog("No se pudo comunicar con NVDA al detener la captura.");
+#endif
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::readHistoryReport()
+{
+    const auto frames = audioProcessor.getHistoryFrameCount();
+    const auto sampleRate = audioProcessor.getSampleRateForDisplay();
+    juce::String message;
+    if (frames == 0)
+    {
+        message = "El historial esta vacio. Pulsa F8 para iniciar una captura mientras se reproduce audio.";
+    }
+    else
+    {
+        const auto seconds = sampleRate > 0.0
+            ? (static_cast<double>(frames) * CamiloSpectrumAnalyzerAudioProcessor::hopSize / sampleRate)
+            : 0.0;
+        message << "INFORME DEL HISTORIAL. Ventanas acumuladas: "
+                << juce::String(static_cast<juce::int64>(frames))
+                << ". Duracion aproximada: " << juce::String(seconds, 1) << " segundos. ";
+        const auto addBand = [&](const juce::String& name, double low, double high)
+        {
+            const auto average = findPeakInBand(audioProcessor, sampleRate, low, high, 1);
+            const auto maximum = findPeakInBand(audioProcessor, sampleRate, low, high, 2);
+            message << name << ". Pico del promedio espectral: " << describePeak(average)
+                    << " Pico maximo registrado: " << describePeak(maximum) << " ";
+        };
+        addBand("Graves", 20.0, 250.0);
+        addBand("Medios", 250.0, 4000.0);
+        addBand("Agudos", 4000.0, sampleRate * 0.5);
+        message << "El promedio representa la media de las magnitudes espectrales capturadas; los maximos conservan el mayor nivel observado en cada frecuencia.";
+    }
+    result.setText(message, juce::dontSendNotification);
+#if JUCE_WINDOWS
+    if (!getNvdaSpeaker().speak(message))
+        juce::Logger::writeToLog("No se pudo comunicar con NVDA al leer el historial.");
+#endif
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::readHistoryPeaks()
+{
+    const auto frames = audioProcessor.getHistoryFrameCount();
+    juce::String message;
+    if (frames == 0)
+    {
+        message = "El historial esta vacio. Pulsa F8 para iniciar una captura mientras se reproduce audio.";
+    }
+    else
+    {
+        const auto peaks = findTopPeaks(audioProcessor, audioProcessor.getSampleRateForDisplay(), 2);
+        message = "Los diez picos mas fuertes del historial, ordenados por nivel maximo registrado. ";
+        int available = 0;
+        for (int i = 0; i < static_cast<int>(peaks.size()); ++i)
+        {
+            if (!peaks[static_cast<size_t>(i)].valid)
+                continue;
+            ++available;
+            message << "Posicion " << (i == 9 ? "diez" : juce::String(i + 1))
+                    << ". " << describePeak(peaks[static_cast<size_t>(i)]) << " ";
+        }
+        if (available == 0)
+            message << "No se detectaron picos por encima del umbral.";
+    }
+    result.setText(message, juce::dontSendNotification);
+#if JUCE_WINDOWS
+    if (!getNvdaSpeaker().speak(message))
+        juce::Logger::writeToLog("No se pudo comunicar con NVDA al leer los picos historicos.");
+#endif
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::clearHistory()
+{
+    audioProcessor.clearHistory();
+    const juce::String message("Historial borrado. La captura esta detenida.");
+    result.setText(message, juce::dontSendNotification);
+#if JUCE_WINDOWS
+    if (!getNvdaSpeaker().speak(message))
+        juce::Logger::writeToLog("No se pudo comunicar con NVDA al borrar el historial.");
+#endif
+}
+
 void CamiloSpectrumAnalyzerAudioProcessorEditor::readFundamentalNote()
 {
     const auto sampleRate = audioProcessor.getSampleRateForDisplay();
@@ -664,6 +791,31 @@ bool CamiloSpectrumAnalyzerAudioProcessorEditor::keyPressed(const juce::KeyPress
     if (key.getKeyCode() == juce::KeyPress::F7Key)
     {
         readFundamentalNote();
+        return true;
+    }
+    if (key.getKeyCode() == juce::KeyPress::F8Key)
+    {
+        startHistoryCapture();
+        return true;
+    }
+    if (key.getKeyCode() == juce::KeyPress::F9Key)
+    {
+        stopHistoryCapture();
+        return true;
+    }
+    if (key.getKeyCode() == juce::KeyPress::F10Key)
+    {
+        readHistoryReport();
+        return true;
+    }
+    if (key.getKeyCode() == juce::KeyPress::F11Key)
+    {
+        readHistoryPeaks();
+        return true;
+    }
+    if (key.getKeyCode() == juce::KeyPress::F12Key)
+    {
+        clearHistory();
         return true;
     }
 
