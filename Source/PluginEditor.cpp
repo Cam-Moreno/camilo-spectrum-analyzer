@@ -854,7 +854,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readFundamentalNote()
                              / static_cast<float>(CamiloSpectrumAnalyzerAudioProcessor::fftSize);
         const auto levelDb = juce::Decibels::gainToDecibels(amplitude, -120.0f);
 
-        message = "NOTA FUNDAMENTAL ESTIMADA\n\n"
+        message = juce::String("NOTA FUNDAMENTAL ESTIMADA\n\n")
                 + "Nota: " + note + "\n"
                 + "Frecuencia: " + juce::String(fundamental.frequency, 2) + " hercios\n"
                 + "Desviación: " + juce::String(cents) + " cents\n"
