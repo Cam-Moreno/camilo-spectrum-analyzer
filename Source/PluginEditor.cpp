@@ -402,13 +402,13 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
         addAndMakeVisible(button);
     };
 
-    configureButton(bassButton, "Leer graves", "Lee con NVDA el pico dominante entre 20 y 250 hercios. Tecla F1.",
+    configureButton(bassButton, "Leer graves", "Lee con NVDA el pico dominante entre 20 y 250 hercios.",
                     [this] { readBass(); });
-    configureButton(midsButton, "Leer medios", "Lee con NVDA el pico dominante entre 250 hercios y 4 kilohercios. Tecla F2.",
+    configureButton(midsButton, "Leer medios", "Lee con NVDA el pico dominante entre 250 hercios y 4 kilohercios.",
                     [this] { readMids(); });
-    configureButton(highsButton, "Leer agudos", "Lee con NVDA el pico dominante desde 4 kilohercios hasta Nyquist. Tecla F3.",
+    configureButton(highsButton, "Leer agudos", "Lee con NVDA el pico dominante desde 4 kilohercios hasta Nyquist.",
                     [this] { readHighs(); });
-    configureButton(fullButton, "Leer informe completo", "Lee con NVDA los tres picos dominantes. Tecla F4.",
+    configureButton(fullButton, "Leer informe completo", "Lee con NVDA los tres picos dominantes.",
                     [this] { readFullReport(); });
     configureButton(peaksButton, "Leer lista de diez picos", juce::String("Lee con NVDA los diez picos m") + juce::String::charToString(0x00E1) + "s destacados. Tecla F5; las teclas 1 a 9 y 0 leen cada posici" + juce::String::charToString(0x00F3) + "n.",
                     [this] { readTopPeaksList(); });
@@ -419,22 +419,22 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     frequencyInput.setText("1000", juce::dontSendNotification);
     frequencyInput.setInputRestrictions(12, "0123456789.,");
     frequencyInput.setTitle("Frecuencia en hercios");
-    frequencyInput.setDescription("Escribe una frecuencia en hercios, por ejemplo 1000, y pulsa Enter o el botón Consultar frecuencia. También puedes usar F6.");
+    frequencyInput.setDescription("Escribe una frecuencia en hercios, por ejemplo 1000, y pulsa Enter o el botón Consultar frecuencia.");
     frequencyInput.onReturnKey = [this] { readCustomFrequency(); };
     addAndMakeVisible(frequencyInput);
-    configureButton(frequencyButton, "Consultar frecuencia", "Consulta con NVDA el nivel estimado en la frecuencia escrita. Pulsa F6 para ir al campo y Enter para consultar.",
+    configureButton(frequencyButton, "Consultar frecuencia", "Consulta con NVDA el nivel estimado en la frecuencia escrita. Pulsa Enter en el campo para consultar.",
                     [this] { readCustomFrequency(); });
     configureButton(fundamentalButton, "Detectar nota fundamental", juce::String("Estima la nota fundamental a partir de la serie de arm") + juce::String::charToString(0x00F3) + "nicos. Tecla F7.",
                     [this] { readFundamentalNote(); });
-    configureButton(startHistoryButton, "Iniciar captura nueva", "Borra el historial anterior e inicia una captura de espectro. Tecla F8.",
+    configureButton(startHistoryButton, "Iniciar captura nueva", "Borra el historial anterior e inicia una captura de espectro.",
                     [this] { startHistoryCapture(); });
-    configureButton(stopHistoryButton, "Detener captura", "Detiene la captura y conserva los datos acumulados. Tecla F9.",
+    configureButton(stopHistoryButton, "Detener captura", "Detiene la captura y conserva los datos acumulados.",
                     [this] { stopHistoryCapture(); });
-    configureButton(historyReportButton, "Informe del historial", "Lee promedios y picos maximos acumulados por bandas. Tecla F10.",
+    configureButton(historyReportButton, "Informe del historial", "Lee promedios y picos máximos acumulados por bandas.",
                     [this] { readHistoryReport(); });
-    configureButton(historyPeaksButton, "Picos del historial", "Lee los diez picos mas fuertes registrados durante la captura. Tecla F11.",
+    configureButton(historyPeaksButton, "Picos del historial", "Lee los diez picos más fuertes registrados durante la captura.",
                     [this] { readHistoryPeaks(); });
-    configureButton(clearHistoryButton, "Borrar historial", "Borra los datos acumulados y detiene la captura. Tecla F12.",
+    configureButton(clearHistoryButton, "Borrar historial", "Borra los datos acumulados y detiene la captura.",
                     [this] { clearHistory(); });
 
     timelineResolutionLabel.setTitle("Resolución de la cronología");
@@ -684,7 +684,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readHistoryReport()
     juce::String message;
     if (frames == 0)
     {
-        message = "El historial esta vacio. Pulsa F8 para iniciar una captura mientras se reproduce audio.";
+        message = "El historial está vacío. Inicia una captura con Ctrl más Alt más Espacio mientras se reproduce audio.";
     }
     else
     {
