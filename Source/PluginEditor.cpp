@@ -874,7 +874,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readFundamentalNote()
 void CamiloSpectrumAnalyzerAudioProcessorEditor::readTopPeaksList()
 {
     const auto peaks = findTopPeaks(audioProcessor, audioProcessor.getSampleRateForDisplay());
-    juce::String message("DIEZ PICOS DEL ANÁLISIS EN VIVO\\nOrdenados de mayor a menor nivel.\\n\\n");
+    juce::String message("DIEZ PICOS DEL ANÁLISIS EN VIVO\nOrdenados de mayor a menor nivel.\n\n");
     int available = 0;
     for (int i = 0; i < static_cast<int>(peaks.size()); ++i)
     {
