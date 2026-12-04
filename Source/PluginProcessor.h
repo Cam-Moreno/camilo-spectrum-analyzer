@@ -96,9 +96,9 @@ private:
     std::array<AtomicTimelinePoint, maxTimelinePoints> timelinePoints {};
     std::atomic<std::uint64_t> timelineWriteCount { 0 };
     std::atomic<int> timelineResolutionPercent { 10 };
-    int lastTimelineBar = -1;
-    int lastTimelineBeat = -1;
-    int lastTimelineBucket = -1;
+    std::atomic<int> lastTimelineBar { -1 };
+    std::atomic<int> lastTimelineBeat { -1 };
+    std::atomic<int> lastTimelineBucket { -1 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CamiloSpectrumAnalyzerAudioProcessor)
 };
