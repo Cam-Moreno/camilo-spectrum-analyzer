@@ -23,6 +23,11 @@ private:
     void readTopPeaksList();
     void readCustomFrequency();
     void readFundamentalNote();
+    void startHistoryCapture();
+    void stopHistoryCapture();
+    void readHistoryReport();
+    void readHistoryPeaks();
+    void clearHistory();
     juce::String makeAnalysisText() const;
 
     CamiloSpectrumAnalyzerAudioProcessor& audioProcessor;
@@ -37,6 +42,11 @@ private:
     juce::TextEditor frequencyInput;
     juce::TextButton frequencyButton { "Consultar frecuencia (F6)" };
     juce::TextButton fundamentalButton { "Detectar nota fundamental (F7)" };
+    juce::TextButton startHistoryButton { "Iniciar captura nueva (F8)" };
+    juce::TextButton stopHistoryButton { "Detener captura (F9)" };
+    juce::TextButton historyReportButton { "Informe del historial (F10)" };
+    juce::TextButton historyPeaksButton { "Picos del historial (F11)" };
+    juce::TextButton clearHistoryButton { "Borrar historial (F12)" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CamiloSpectrumAnalyzerAudioProcessorEditor)
 };
