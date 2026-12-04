@@ -233,13 +233,40 @@ juce::String makeBandReport(const juce::String& bandName,
 {
     return bandName + ": " + describePeak(peak);
 }
+
+juce::String describeFrequencyLevel(const CamiloSpectrumAnalyzerAudioProcessor& processor,
+                                    double sampleRate,
+                                    double requestedFrequency)
+{
+    if (sampleRate <= 0.0 || requestedFrequency <= 0.0 || requestedFrequency > sampleRate * 0.5)
+        return "Frecuencia fuera del rango válido.";
+
+    constexpr int lastBin = CamiloSpectrumAnalyzerAudioProcessor::spectrumBins - 1;
+    const auto binWidth = sampleRate / static_cast<double>(CamiloSpectrumAnalyzerAudioProcessor::fftSize);
+    const auto position = requestedFrequency / binWidth;
+    const auto lowerBin = juce::jlimit(0, lastBin, static_cast<int>(std::floor(position)));
+    const auto upperBin = juce::jmin(lowerBin + 1, lastBin);
+    const auto fraction = juce::jlimit(0.0, 1.0, position - static_cast<double>(lowerBin));
+    const auto lowerMagnitude = processor.getMagnitude(lowerBin);
+    const auto upperMagnitude = processor.getMagnitude(upperBin);
+    const auto magnitude = static_cast<float>(lowerMagnitude + (upperMagnitude - lowerMagnitude) * fraction);
+
+    if (magnitude <= 1.0e-9f)
+        return juce::String(requestedFrequency, 2) + " hercios. No se detecta señal significativa en esa frecuencia.";
+
+    constexpr auto fftSize = CamiloSpectrumAnalyzerAudioProcessor::fftSize;
+    const auto amplitude = (4.0f * magnitude) / static_cast<float>(fftSize);
+    const auto levelDb = juce::Decibels::gainToDecibels(amplitude, -120.0f);
+    return juce::String(requestedFrequency, 2) + " hercios. Nivel estimado en esa frecuencia: "
+         + juce::String(levelDb, 1) + " dBFS. Valor interpolado entre bins de la FFT.";
+}
 }
 
 CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessorEditor(
     CamiloSpectrumAnalyzerAudioProcessor& processor)
     : AudioProcessorEditor(&processor), audioProcessor(processor)
 {
-    setSize(720, 490);
+    setSize(720, 555);
     setWantsKeyboardFocus(true);
     addKeyListener(this);
 
@@ -270,6 +297,18 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
                     [this] { readFullReport(); });
     configureButton(peaksButton, "Leer lista de diez picos", "Lee con NVDA los diez picos más destacados. Tecla F5; las teclas 1 a 9 y 0 leen cada posición.",
                     [this] { readTopPeaksList(); });
+
+    frequencyLabel.setTitle("Campo de frecuencia");
+    frequencyLabel.setDescription("Etiqueta del campo donde se introduce la frecuencia que se desea consultar, en hercios.");
+    addAndMakeVisible(frequencyLabel);
+    frequencyInput.setText("1000", juce::dontSendNotification);
+    frequencyInput.setInputRestrictions(12, "0123456789.,");
+    frequencyInput.setTitle("Frecuencia en hercios");
+    frequencyInput.setDescription("Escribe una frecuencia en hercios, por ejemplo 1000, y pulsa Enter o el botón Consultar frecuencia. También puedes usar F6.");
+    frequencyInput.onReturnKey = [this] { readCustomFrequency(); };
+    addAndMakeVisible(frequencyInput);
+    configureButton(frequencyButton, "Consultar frecuencia", "Consulta con NVDA el nivel estimado en la frecuencia escrita. Pulsa F6 para ir al campo y Enter para consultar.",
+                    [this] { readCustomFrequency(); });
 
     result.setMultiLine(true);
     result.setReadOnly(true);
@@ -305,7 +344,12 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::resized()
     fullButton.setBounds(area.removeFromTop(42));
     area.removeFromTop(7);
     peaksButton.setBounds(area.removeFromTop(42));
-    area.removeFromTop(12);
+    area.removeFromTop(10);
+    frequencyLabel.setBounds(area.removeFromTop(24));
+    frequencyInput.setBounds(area.removeFromTop(34));
+    area.removeFromTop(6);
+    frequencyButton.setBounds(area.removeFromTop(38));
+    area.removeFromTop(10);
     result.setBounds(area);
 }
 
@@ -404,6 +448,33 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readTopPeak(int index)
     refreshAnalysis();
 }
 
+void CamiloSpectrumAnalyzerAudioProcessorEditor::readCustomFrequency()
+{
+    auto frequencyText = frequencyInput.getText().trim().replace(",", ".");
+    const auto requestedFrequency = frequencyText.getDoubleValue();
+    const auto sampleRate = audioProcessor.getSampleRateForDisplay();
+    juce::String message;
+
+    if (frequencyText.isEmpty() || requestedFrequency <= 0.0
+        || sampleRate <= 0.0 || requestedFrequency > sampleRate * 0.5)
+    {
+        message = "Frecuencia no válida. Introduce un valor mayor que cero y no superior a "
+                + juce::String(sampleRate * 0.5, 0) + " hercios, que es el límite de Nyquist actual.";
+    }
+    else
+    {
+        message = describeFrequencyLevel(audioProcessor, sampleRate, requestedFrequency);
+    }
+
+#if JUCE_WINDOWS
+    if (!getNvdaSpeaker().speak(message))
+        juce::Logger::writeToLog("No se pudo comunicar con NVDA. Comprueba que NVDA este abierto y que nvdaControllerClient.dll este junto al plugin.");
+#else
+    juce::Logger::writeToLog("La lectura directa de NVDA solo esta disponible en Windows.");
+#endif
+    refreshAnalysis();
+}
+
 void CamiloSpectrumAnalyzerAudioProcessorEditor::readTopPeaksList()
 {
     const auto peaks = findTopPeaks(audioProcessor, audioProcessor.getSampleRateForDisplay());
@@ -456,6 +527,12 @@ bool CamiloSpectrumAnalyzerAudioProcessorEditor::keyPressed(const juce::KeyPress
     if (key.getKeyCode() == juce::KeyPress::F5Key)
     {
         readTopPeaksList();
+        return true;
+    }
+    if (key.getKeyCode() == juce::KeyPress::F6Key)
+    {
+        frequencyInput.grabKeyboardFocus();
+        frequencyInput.selectAll();
         return true;
     }
 
