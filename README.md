@@ -14,6 +14,11 @@ Comandos cuando la ventana del plugin tiene el foco:
 - `F2`: leer el pico dominante de medios (250 Hz–4 kHz).
 - `F3`: leer el pico dominante de agudos (4 kHz–Nyquist).
 - `F4`: leer el informe completo.
+- `F5`: leer la lista de los diez picos espectrales más destacados.
+- `1` a `9`: leer individualmente las posiciones 1 a 9 de esa lista.
+- `0`: leer la posición 10.
+
+La lista se calcula a partir de máximos locales del espectro, se ordena por magnitud y exige una separación mínima de cuatro bins entre picos para evitar informar varias veces el mismo tono. Si la señal no contiene diez picos diferenciados, las posiciones restantes se anuncian como no disponibles.
 
 También hay botones equivalentes en la interfaz. NVDA debe estar abierto. Si la DLL falta o NVDA no responde, el plugin registra el problema en el log de JUCE; la lectura directa no se debe considerar validada hasta probarla en REAPER con NVDA.
 
@@ -54,6 +59,6 @@ El proyecto utiliza JUCE 8.0.6, distribuido bajo AGPLv3 o licencia comercial. La
 ## Validación pendiente
 
 1. Confirmar la lectura directa de NVDA dentro de REAPER.
-2. Comprobar que F1–F4 llegan al plugin con la ventana enfocada y que el host no intercepta esas teclas.
+2. Comprobar que F1–F5 y las teclas 1–0 llegan al plugin con la ventana enfocada y que el host no intercepta esas teclas.
 3. Contrastar frecuencia y nivel con tonos de prueba conocidos en varias frecuencias de muestreo.
 4. Medir el comportamiento con ruido, transitorios y señales estéreo fuera de fase.
