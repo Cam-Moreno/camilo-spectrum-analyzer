@@ -379,7 +379,7 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
                     [this] { readHighs(); });
     configureButton(fullButton, "Leer informe completo", "Lee con NVDA los tres picos dominantes. Tecla F4.",
                     [this] { readFullReport(); });
-    configureButton(peaksButton, "Leer lista de diez picos", "Lee con NVDA los diez picos más destacados. Tecla F5; las teclas 1 a 9 y 0 leen cada posición.",
+    configureButton(peaksButton, "Leer lista de diez picos", juce::String("Lee con NVDA los diez picos m") + juce::String::charToString(0x00E1) + "s destacados. Tecla F5; las teclas 1 a 9 y 0 leen cada posici" + juce::String::charToString(0x00F3) + "n.",
                     [this] { readTopPeaksList(); });
 
     frequencyLabel.setTitle("Campo de frecuencia");
@@ -393,7 +393,7 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     addAndMakeVisible(frequencyInput);
     configureButton(frequencyButton, "Consultar frecuencia", "Consulta con NVDA el nivel estimado en la frecuencia escrita. Pulsa F6 para ir al campo y Enter para consultar.",
                     [this] { readCustomFrequency(); });
-    configureButton(fundamentalButton, "Detectar nota fundamental", "Estima la nota fundamental a partir de la serie de armónicos. Tecla F7.",
+    configureButton(fundamentalButton, "Detectar nota fundamental", juce::String("Estima la nota fundamental a partir de la serie de arm") + juce::String::charToString(0x00F3) + "nicos. Tecla F7.",
                     [this] { readFundamentalNote(); });
 
     result.setMultiLine(true);
