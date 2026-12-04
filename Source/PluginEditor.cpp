@@ -545,11 +545,11 @@ juce::String CamiloSpectrumAnalyzerAudioProcessorEditor::makeAnalysisText() cons
 {
     const auto sampleRate = audioProcessor.getSampleRateForDisplay();
     juce::String text;
-    text << "ANALISIS DE FRECUENCIAS\\n"
-         << "Frecuencia de muestreo: " << juce::String(sampleRate, 0) << " hercios.\\n"
+    text << "ANALISIS DE FRECUENCIAS\n"
+         << "Frecuencia de muestreo: " << juce::String(sampleRate, 0) << " hercios.\n"
          << "FFT: 32768 muestras; resolucion nominal: "
          << juce::String(sampleRate / CamiloSpectrumAnalyzerAudioProcessor::fftSize, 3)
-         << " hercios por bin; solapamiento: 75 por ciento.\\n\\n";
+         << " hercios por bin; solapamiento: 75 por ciento.\n\n";
 
     for (size_t band = 0; band < CamiloSpectrumAnalyzerAudioProcessor::frequencyBandCount; ++band)
     {
@@ -558,10 +558,10 @@ juce::String CamiloSpectrumAnalyzerAudioProcessorEditor::makeAnalysisText() cons
             ? sampleRate * 0.5
             : CamiloSpectrumAnalyzerAudioProcessor::frequencyBandEdges[band + 1];
         const auto peak = findPeakInBand(audioProcessor, sampleRate, low, high);
-        text << makeBandReport(frequencyBandNames[band], peak) << "\\n";
+        text << makeBandReport(frequencyBandNames[band], peak) << "\n";
     }
 
-    text << "\\nLos canales izquierdo y derecho se analizan por separado y se combinan por potencia. "
+    text << "\nLos canales izquierdo y derecho se analizan por separado y se combinan por potencia. "
          << "Los picos dominantes no equivalen necesariamente a la frecuencia fundamental. "
          << "La precision depende del contenido, ruido, transitorios y frecuencia de muestreo.";
     return text;
