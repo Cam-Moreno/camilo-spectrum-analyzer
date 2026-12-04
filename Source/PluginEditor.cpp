@@ -260,6 +260,90 @@ juce::String describeFrequencyLevel(const CamiloSpectrumAnalyzerAudioProcessor& 
     return juce::String(requestedFrequency, 2) + " hercios. Nivel estimado en esa frecuencia: "
          + juce::String(levelDb, 1) + " dBFS. Valor interpolado entre bins de la FFT.";
 }
+
+juce::String noteNameFromFrequency(double frequency)
+{
+    if (frequency <= 0.0)
+        return "desconocida";
+    const auto midiNote = static_cast<int>(std::round(69.0 + 12.0 * std::log2(frequency / 440.0)));
+    static const char* names[] = { "Do", "Do sostenido", "Re", "Re sostenido", "Mi", "Fa",
+                                   "Fa sostenido", "Sol", "Sol sostenido", "La", "La sostenido", "Si" };
+    const auto pitchClass = ((midiNote % 12) + 12) % 12;
+    const auto octave = midiNote / 12 - 1;
+    return juce::String(names[pitchClass]) + " " + juce::String(octave);
+}
+
+SpectralPeak estimateFundamental(const CamiloSpectrumAnalyzerAudioProcessor& processor,
+                                 double sampleRate, double& confidence)
+{
+    confidence = 0.0;
+    if (sampleRate <= 0.0)
+        return {};
+
+    constexpr double minFundamental = 40.0;
+    constexpr double maxFundamental = 1500.0;
+    constexpr int maxHarmonics = 10;
+    constexpr int lastBin = CamiloSpectrumAnalyzerAudioProcessor::spectrumBins - 1;
+    const auto binWidth = sampleRate / static_cast<double>(CamiloSpectrumAnalyzerAudioProcessor::fftSize);
+    const auto nyquist = sampleRate * 0.5;
+    const auto maxMagnitude = [&]()
+    {
+        float value = 0.0f;
+        for (int bin = 1; bin <= lastBin; ++bin)
+            value = juce::jmax(value, processor.getMagnitude(bin));
+        return value;
+    }();
+
+    if (maxMagnitude <= 1.0e-9f)
+        return {};
+
+    const auto magnitudeAt = [&](double frequency)
+    {
+        const auto position = frequency / binWidth;
+        const auto lower = juce::jlimit(0, lastBin, static_cast<int>(std::floor(position)));
+        const auto upper = juce::jmin(lower + 1, lastBin);
+        const auto fraction = juce::jlimit(0.0, 1.0, position - static_cast<double>(lower));
+        return static_cast<double>(processor.getMagnitude(lower)
+             + (processor.getMagnitude(upper) - processor.getMagnitude(lower)) * fraction);
+    };
+
+    double bestScore = 0.0;
+    double bestFrequency = 0.0;
+    double bestFundamentalMagnitude = 0.0;
+    const auto upperFrequency = juce::jmin(maxFundamental, nyquist / 2.0);
+    for (double candidate = minFundamental; candidate <= upperFrequency; candidate += 0.5)
+    {
+        const auto harmonics = juce::jmin(maxHarmonics,
+            static_cast<int>(std::floor(nyquist / candidate)));
+        if (harmonics < 2)
+            continue;
+
+        double weightedScore = 0.0;
+        double weightTotal = 0.0;
+        for (int harmonic = 1; harmonic <= harmonics; ++harmonic)
+        {
+            const auto weight = harmonic == 1 ? 2.0 : 1.0 / std::sqrt(static_cast<double>(harmonic));
+            const auto magnitude = magnitudeAt(candidate * harmonic) / maxMagnitude;
+            weightedScore += weight * std::sqrt(juce::jmax(0.0, magnitude));
+            weightTotal += weight;
+        }
+
+        const auto score = weightedScore / weightTotal;
+        if (score > bestScore)
+        {
+            bestScore = score;
+            bestFrequency = candidate;
+            bestFundamentalMagnitude = magnitudeAt(candidate);
+        }
+    }
+
+    if (bestFrequency <= 0.0 || bestScore < 0.015)
+        return {};
+
+    confidence = bestScore;
+    return { bestFrequency, static_cast<float>(bestFundamentalMagnitude), true };
+}
+
 }
 
 CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessorEditor(
@@ -309,6 +393,8 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     addAndMakeVisible(frequencyInput);
     configureButton(frequencyButton, "Consultar frecuencia", "Consulta con NVDA el nivel estimado en la frecuencia escrita. Pulsa F6 para ir al campo y Enter para consultar.",
                     [this] { readCustomFrequency(); });
+    configureButton(fundamentalButton, "Detectar nota fundamental", "Estima la nota fundamental a partir de la serie de armónicos. Tecla F7.",
+                    [this] { readFundamentalNote(); });
 
     result.setMultiLine(true);
     result.setReadOnly(true);
@@ -349,6 +435,8 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::resized()
     frequencyInput.setBounds(area.removeFromTop(34));
     area.removeFromTop(6);
     frequencyButton.setBounds(area.removeFromTop(38));
+    area.removeFromTop(6);
+    fundamentalButton.setBounds(area.removeFromTop(38));
     area.removeFromTop(10);
     result.setBounds(area);
 }
@@ -475,6 +563,44 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readCustomFrequency()
     refreshAnalysis();
 }
 
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::readFundamentalNote()
+{
+    const auto sampleRate = audioProcessor.getSampleRateForDisplay();
+    double confidence = 0.0;
+    const auto fundamental = estimateFundamental(audioProcessor, sampleRate, confidence);
+    juce::String message;
+
+    if (!fundamental.valid)
+    {
+        message = "No se pudo estimar una nota fundamental. Reproduce una señal tonal estable y con suficiente nivel.";
+    }
+    else
+    {
+        const auto note = noteNameFromFrequency(fundamental.frequency);
+        const auto midiNote = static_cast<int>(std::round(69.0 + 12.0 * std::log2(fundamental.frequency / 440.0)));
+        const auto cents = static_cast<int>(std::round(1200.0 * std::log2(
+            fundamental.frequency / (440.0 * std::pow(2.0, (midiNote - 69) / 12.0)))));
+        const auto amplitude = (4.0f * fundamental.magnitude)
+                             / static_cast<float>(CamiloSpectrumAnalyzerAudioProcessor::fftSize);
+        const auto levelDb = juce::Decibels::gainToDecibels(amplitude, -120.0f);
+
+        message = "Nota fundamental estimada: " + note + ". Frecuencia: "
+                + juce::String(fundamental.frequency, 2) + " hercios. "
+                + "Desviación aproximada: " + juce::String(cents) + " cents. "
+                + "Nivel estimado del fundamental: " + juce::String(levelDb, 1)
+                + " dBFS. La detección se basa en la estructura armónica y puede fallar "
+                  "con acordes, percusión, ruido o señales con varios sonidos simultáneos.";
+    }
+#if JUCE_WINDOWS
+    if (!getNvdaSpeaker().speak(message))
+        juce::Logger::writeToLog("No se pudo comunicar con NVDA. Comprueba que NVDA este abierto y que nvdaControllerClient.dll este junto al plugin.");
+#else
+    juce::Logger::writeToLog("La lectura directa de NVDA solo esta disponible en Windows.");
+#endif
+    refreshAnalysis();
+}
+
 void CamiloSpectrumAnalyzerAudioProcessorEditor::readTopPeaksList()
 {
     const auto peaks = findTopPeaks(audioProcessor, audioProcessor.getSampleRateForDisplay());
@@ -533,6 +659,11 @@ bool CamiloSpectrumAnalyzerAudioProcessorEditor::keyPressed(const juce::KeyPress
     {
         frequencyInput.grabKeyboardFocus();
         frequencyInput.selectAll();
+        return true;
+    }
+    if (key.getKeyCode() == juce::KeyPress::F7Key)
+    {
+        readFundamentalNote();
         return true;
     }
 
