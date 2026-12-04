@@ -374,7 +374,7 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     CamiloSpectrumAnalyzerAudioProcessor& processor)
     : AudioProcessorEditor(&processor), audioProcessor(processor)
 {
-    setSize(760, 820);
+    setSize(760, 930);
     setWantsKeyboardFocus(true);
     addKeyListener(this);
 
@@ -437,6 +437,25 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     configureButton(clearHistoryButton, "Borrar historial", "Borra los datos acumulados y detiene la captura. Tecla F12.",
                     [this] { clearHistory(); });
 
+    timelineResolutionLabel.setTitle("Resolución de la cronología");
+    timelineResolutionLabel.setDescription("Elige cada cuántos puntos porcentuales del pulso se registra una posición: diez, cinco o uno por ciento.");
+    addAndMakeVisible(timelineResolutionLabel);
+    timelineResolution.addItem("Cada 10 por ciento", 10);
+    timelineResolution.addItem("Cada 5 por ciento", 5);
+    timelineResolution.addItem("Cada 1 por ciento", 1);
+    timelineResolution.setSelectedId(10, juce::dontSendNotification);
+    timelineResolution.setTitle("Resolución de la cronología musical");
+    timelineResolution.setDescription("Selecciona la separación entre posiciones de la cronología musical. Una resolución más fina puede dejar posiciones sin muestra porque depende de la actualización temporal de la FFT.");
+    timelineResolution.onChange = [this]
+    {
+        audioProcessor.setTimelineResolutionPercent(timelineResolution.getSelectedId());
+    };
+    addAndMakeVisible(timelineResolution);
+    timelineReadButton.setTitle("Leer posición seleccionada");
+    timelineReadButton.setDescription("Lee el compás, pulso, porcentaje dentro del pulso y los picos de graves, medios y agudos del punto seleccionado. Usa Ctrl más Alt más flecha izquierda o derecha para cambiar de punto.");
+    timelineReadButton.onClick = [this] { readTimelinePoint(); };
+    addAndMakeVisible(timelineReadButton);
+
     result.setMultiLine(true);
     result.setReadOnly(true);
     result.setScrollbarsShown(true);
@@ -472,7 +491,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::resized()
 
     liveGroup.setBounds(left);
     tuningGroup.setBounds(right);
-    historyGroup.setBounds(area.removeFromTop(190));
+    historyGroup.setBounds(area.removeFromTop(300));
     area.removeFromTop(8);
     outputGroup.setBounds(area);
 
@@ -493,11 +512,15 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::resized()
 
     auto history = historyGroup.getBounds().reduced(12);
     history.removeFromTop(20);
-    startHistoryButton.setBounds(history.removeFromTop(32)); history.removeFromTop(4);
-    stopHistoryButton.setBounds(history.removeFromTop(32)); history.removeFromTop(4);
-    historyReportButton.setBounds(history.removeFromTop(32)); history.removeFromTop(4);
-    historyPeaksButton.setBounds(history.removeFromTop(32)); history.removeFromTop(4);
-    clearHistoryButton.setBounds(history.removeFromTop(32));
+    timelineResolutionLabel.setBounds(history.removeFromTop(22));
+    timelineResolution.setBounds(history.removeFromTop(30));
+    history.removeFromTop(4);
+    startHistoryButton.setBounds(history.removeFromTop(28)); history.removeFromTop(3);
+    stopHistoryButton.setBounds(history.removeFromTop(28)); history.removeFromTop(3);
+    historyReportButton.setBounds(history.removeFromTop(28)); history.removeFromTop(3);
+    historyPeaksButton.setBounds(history.removeFromTop(28)); history.removeFromTop(3);
+    clearHistoryButton.setBounds(history.removeFromTop(28)); history.removeFromTop(3);
+    timelineReadButton.setBounds(history.removeFromTop(28));
 
     auto output = outputGroup.getBounds().reduced(12);
     output.removeFromTop(20);
@@ -730,6 +753,71 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::clearHistory()
 #endif
 }
 
+void CamiloSpectrumAnalyzerAudioProcessorEditor::readTimelinePoint()
+{
+    const auto count = audioProcessor.getTimelinePointCount();
+    juce::String message;
+    if (count == 0)
+    {
+        message = "Todavía no hay posiciones musicales en el historial. Inicia la captura mientras REAPER reproduce audio.";
+    }
+    else
+    {
+        if (selectedTimelineIndex < 0)
+            selectedTimelineIndex = count - 1;
+        selectedTimelineIndex = juce::jlimit(0, count - 1, selectedTimelineIndex);
+        CamiloSpectrumAnalyzerAudioProcessor::TimelinePoint point;
+        if (!audioProcessor.getTimelinePoint(selectedTimelineIndex, point))
+        {
+            message = "El punto del historial está siendo actualizado. Vuelve a consultarlo.";
+        }
+        else
+        {
+            message << "Posición " << (selectedTimelineIndex + 1) << " de " << count << ". "
+                    << "Compás " << point.bar << ", pulso " << point.beat << ", "
+                    << point.percent << " por ciento del pulso. "
+                    << "Compás de " << point.numerator << " por " << point.denominator
+                    << ". Tempo comunicado por REAPER: " << juce::String(point.bpm, 2) << " BPM. ";
+
+            const char* names[] = { "Graves", "Medios", "Agudos" };
+            for (size_t band = 0; band < 3; ++band)
+            {
+                if (point.frequencies[band] <= 0.0 || point.magnitudes[band] <= 1.0e-9f)
+                {
+                    message << names[band] << ": sin pico significativo. ";
+                    continue;
+                }
+                const auto amplitude = (4.0f * point.magnitudes[band])
+                                     / static_cast<float>(CamiloSpectrumAnalyzerAudioProcessor::fftSize);
+                const auto levelDb = juce::Decibels::gainToDecibels(amplitude, -120.0f);
+                message << names[band] << ": " << juce::String(point.frequencies[band], 2)
+                        << " hercios, " << juce::String(levelDb, 1) << " dBFS. ";
+            }
+            message << "Usa Ctrl más Alt más flecha izquierda o derecha para recorrer las posiciones.";
+        }
+    }
+    result.setText(message, juce::dontSendNotification);
+#if JUCE_WINDOWS
+    if (!getNvdaSpeaker().speak(message))
+        juce::Logger::writeToLog("No se pudo comunicar con NVDA al leer la cronología musical.");
+#endif
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::moveTimelineSelection(int offset)
+{
+    const auto count = audioProcessor.getTimelinePointCount();
+    if (count <= 0)
+    {
+        readTimelinePoint();
+        return;
+    }
+    if (selectedTimelineIndex < 0)
+        selectedTimelineIndex = count - 1;
+    else
+        selectedTimelineIndex = juce::jlimit(0, count - 1, selectedTimelineIndex + offset);
+    readTimelinePoint();
+}
+
 void CamiloSpectrumAnalyzerAudioProcessorEditor::readFundamentalNote()
 {
     const auto sampleRate = audioProcessor.getSampleRateForDisplay();
@@ -823,5 +911,8 @@ bool CamiloSpectrumAnalyzerAudioProcessorEditor::keyPressed(const juce::KeyPress
     }
     if (code == 'H' || code == 'h') { readHistoryReport(); return true; }
     if (code == juce::KeyPress::deleteKey) { clearHistory(); return true; }
+    if (code == juce::KeyPress::leftKey) { moveTimelineSelection(-1); return true; }
+    if (code == juce::KeyPress::rightKey) { moveTimelineSelection(1); return true; }
+    if (code == 'T' || code == 't') { readTimelinePoint(); return true; }
     return false;
 }
