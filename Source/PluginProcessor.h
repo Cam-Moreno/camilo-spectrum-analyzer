@@ -67,7 +67,7 @@ private:
     void analyseFrame(double ppqPosition, int barNumber, double barStartPpq,
                       int numerator, int denominator, double bpm,
                       bool musicalPositionValid) noexcept;
-    void storeTimelinePoint(const TimelinePoint& point) noexcept;
+    void storeTimelinePoint(const TimelinePoint& point, bool append) noexcept;
 
     juce::dsp::FFT fft { fftOrder };
     juce::dsp::WindowingFunction<float> window { fftSize, juce::dsp::WindowingFunction<float>::hann };
