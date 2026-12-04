@@ -32,6 +32,9 @@ public:
     static constexpr int fftSize = 1 << fftOrder;
     static constexpr int hopSize = fftSize / 4;
     static constexpr int spectrumBins = fftSize / 2 + 1;
+    static constexpr size_t frequencyBandCount = 6;
+    static constexpr std::array<double, frequencyBandCount + 1> frequencyBandEdges
+        { 20.0, 60.0, 250.0, 500.0, 2000.0, 6000.0, 20000.0 };
 
     float getMagnitude(int bin) const noexcept;
     float getHistoryAverageMagnitude(int bin) const noexcept;
@@ -45,8 +48,8 @@ public:
         int numerator = 4;
         int denominator = 4;
         double bpm = 0.0;
-        std::array<double, 3> frequencies {};
-        std::array<float, 3> magnitudes {};
+        std::array<double, frequencyBandCount> frequencies {};
+        std::array<float, frequencyBandCount> magnitudes {};
     };
     static constexpr int maxTimelinePoints = 2048;
     int getTimelinePointCount() const noexcept;
@@ -90,8 +93,8 @@ private:
         std::atomic<int> bar { 0 }, beat { 0 }, percent { 0 };
         std::atomic<int> numerator { 4 }, denominator { 4 };
         std::atomic<double> bpm { 0.0 };
-        std::array<std::atomic<double>, 3> frequencies {};
-        std::array<std::atomic<float>, 3> magnitudes {};
+        std::array<std::atomic<double>, frequencyBandCount> frequencies {};
+        std::array<std::atomic<float>, frequencyBandCount> magnitudes {};
     };
     std::array<AtomicTimelinePoint, maxTimelinePoints> timelinePoints {};
     std::atomic<std::uint64_t> timelineWriteCount { 0 };
