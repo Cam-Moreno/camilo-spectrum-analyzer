@@ -21,6 +21,7 @@ private:
     void readFullReport();
     void readTopPeak(int index);
     void readTopPeaksList();
+    void readCustomFrequency();
     juce::String makeAnalysisText() const;
 
     CamiloSpectrumAnalyzerAudioProcessor& audioProcessor;
@@ -31,6 +32,9 @@ private:
     juce::TextButton highsButton { "Leer agudos (F3)" };
     juce::TextButton fullButton { "Informe completo (F4)" };
     juce::TextButton peaksButton { "Leer lista de 10 picos (F5)" };
+    juce::Label frequencyLabel { {}, "Frecuencia en Hz:" };
+    juce::TextEditor frequencyInput;
+    juce::TextButton frequencyButton { "Consultar frecuencia (F6)" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CamiloSpectrumAnalyzerAudioProcessorEditor)
 };
