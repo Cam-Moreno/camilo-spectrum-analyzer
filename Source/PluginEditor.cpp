@@ -252,6 +252,11 @@ std::array<SpectralPeak, 10> findTopPeaks(const CamiloSpectrumAnalyzerAudioProce
     return result;
 }
 
+constexpr std::array<const char*, 6> frequencyBandNames
+{
+    "Subgraves", "Graves", "Medios graves", "Medios", "Medios agudos", "Agudos"
+};
+
 juce::String makeBandReport(const juce::String& bandName,
                             const SpectralPeak& peak)
 {
@@ -402,13 +407,22 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
         addAndMakeVisible(button);
     };
 
-    configureButton(bassButton, "Leer graves", "Lee con NVDA el pico dominante entre 20 y 250 hercios.",
-                    [this] { readBass(); });
-    configureButton(midsButton, "Leer medios", "Lee con NVDA el pico dominante entre 250 hercios y 4 kilohercios.",
-                    [this] { readMids(); });
-    configureButton(highsButton, "Leer agudos", "Lee con NVDA el pico dominante desde 4 kilohercios hasta Nyquist.",
-                    [this] { readHighs(); });
-    configureButton(fullButton, "Leer informe completo", "Lee con NVDA los tres picos dominantes.",
+    bandLabel.setTitle("Selector de banda de frecuencia");
+    bandLabel.setDescription("Selecciona una de las seis bandas del espectro para consultar su pico dominante.");
+    addAndMakeVisible(bandLabel);
+    const char* bandChoices[] = { "Subgraves, 20 a 60 Hz", "Graves, 60 a 250 Hz",
+        "Medios graves, 250 a 500 Hz", "Medios, 500 Hz a 2 kHz",
+        "Medios agudos, 2 a 6 kHz", "Agudos, 6 kHz hasta Nyquist" };
+    for (int i = 0; i < 6; ++i)
+        bandSelector.addItem(bandChoices[i], i + 1);
+    bandSelector.setSelectedId(1, juce::dontSendNotification);
+    bandSelector.setTitle("Banda de frecuencia");
+    bandSelector.setDescription("Elige subgraves, graves, medios graves, medios, medios agudos o agudos.");
+    addAndMakeVisible(bandSelector);
+    configureButton(readBandButton, "Consultar banda seleccionada",
+        "Lee con NVDA el pico dominante de la banda elegida en el selector.",
+        [this] { readSelectedBand(); });
+    configureButton(fullButton, "Leer informe completo", "Lee con NVDA los seis picos dominantes, uno por cada banda de frecuencia.",
                     [this] { readFullReport(); });
     configureButton(peaksButton, "Leer lista de diez picos", juce::String("Lee con NVDA los diez picos m") + juce::String::charToString(0x00E1) + "s destacados. Tecla F5; las teclas 1 a 9 y 0 leen cada posici" + juce::String::charToString(0x00F3) + "n.",
                     [this] { readTopPeaksList(); });
@@ -452,7 +466,7 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     };
     addAndMakeVisible(timelineResolution);
     timelineReadButton.setTitle("Leer posición seleccionada");
-    timelineReadButton.setDescription("Lee el compás, pulso, porcentaje dentro del pulso y los picos de graves, medios y agudos del punto seleccionado. Usa Ctrl más Alt más flecha izquierda o derecha para cambiar de punto.");
+    timelineReadButton.setDescription("Lee el compás, pulso, porcentaje dentro del pulso y los picos de las seis bandas de frecuencia del punto seleccionado. Usa Ctrl más Alt más flecha izquierda o derecha para cambiar de punto.");
     timelineReadButton.onClick = [this] { readTimelinePoint(); };
     addAndMakeVisible(timelineReadButton);
 
@@ -462,7 +476,7 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     result.setCaretVisible(false);
     result.setWantsKeyboardFocus(false);
     result.setTitle("Resultados del análisis");
-    result.setDescription("Resultados del analisis en vivo o del historial acumulado. F8 inicia una captura nueva, F9 la detiene, F10 lee el informe historico, F11 lee los picos historicos y F12 borra el historial.");
+    result.setDescription("Resultados del análisis en vivo de seis bandas o del historial acumulado.");
     result.setText("Atajos: Ctrl+Alt+R resumen en vivo; Ctrl+Alt+P picos actuales; Ctrl+Alt+N nota fundamental; Ctrl+Alt+F frecuencia exacta; Ctrl+Alt+Espacio iniciar o detener captura; Ctrl+Alt+H informe del historial; Ctrl+Alt+Mayus+P picos históricos; Ctrl+Alt+T leer posición musical; Ctrl+Alt+flechas izquierda y derecha recorrer posiciones; Ctrl+Alt+Suprimir borrar historial.",
                    juce::dontSendNotification);
     result.setFont(juce::Font(15.0f));
@@ -497,9 +511,9 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::resized()
 
     auto live = liveGroup.getBounds().reduced(12);
     live.removeFromTop(20);
-    bassButton.setBounds(live.removeFromTop(34)); live.removeFromTop(5);
-    midsButton.setBounds(live.removeFromTop(34)); live.removeFromTop(5);
-    highsButton.setBounds(live.removeFromTop(34)); live.removeFromTop(5);
+    bandLabel.setBounds(live.removeFromTop(24));
+    bandSelector.setBounds(live.removeFromTop(34)); live.removeFromTop(5);
+    readBandButton.setBounds(live.removeFromTop(34)); live.removeFromTop(5);
     fullButton.setBounds(live.removeFromTop(34)); live.removeFromTop(5);
     peaksButton.setBounds(live.removeFromTop(34));
 
@@ -530,20 +544,24 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::resized()
 juce::String CamiloSpectrumAnalyzerAudioProcessorEditor::makeAnalysisText() const
 {
     const auto sampleRate = audioProcessor.getSampleRateForDisplay();
-    const auto bass = findPeakInBand(audioProcessor, sampleRate, 20.0, 250.0);
-    const auto mids = findPeakInBand(audioProcessor, sampleRate, 250.0, 4000.0);
-    const auto highs = findPeakInBand(audioProcessor, sampleRate, 4000.0, sampleRate * 0.5);
-
     juce::String text;
-    text << "ANALISIS DE FRECUENCIAS\n"
-         << "Frecuencia de muestreo: " << juce::String(sampleRate, 0) << " hercios.\n"
+    text << "ANALISIS DE FRECUENCIAS\\n"
+         << "Frecuencia de muestreo: " << juce::String(sampleRate, 0) << " hercios.\\n"
          << "FFT: 32768 muestras; resolucion nominal: "
          << juce::String(sampleRate / CamiloSpectrumAnalyzerAudioProcessor::fftSize, 3)
-         << " hercios por bin; solapamiento: 75 por ciento.\n\n"
-         << makeBandReport("GRAVES, 20 a 250 Hz", bass) << "\n\n"
-         << makeBandReport("MEDIOS, 250 Hz a 4 kHz", mids) << "\n\n"
-         << makeBandReport("AGUDOS, 4 kHz a Nyquist", highs) << "\n\n"
-         << "Los canales izquierdo y derecho se analizan por separado y se combinan por potencia. "
+         << " hercios por bin; solapamiento: 75 por ciento.\\n\\n";
+
+    for (size_t band = 0; band < CamiloSpectrumAnalyzerAudioProcessor::frequencyBandCount; ++band)
+    {
+        const auto low = CamiloSpectrumAnalyzerAudioProcessor::frequencyBandEdges[band];
+        const auto high = band + 1 == CamiloSpectrumAnalyzerAudioProcessor::frequencyBandCount
+            ? sampleRate * 0.5
+            : CamiloSpectrumAnalyzerAudioProcessor::frequencyBandEdges[band + 1];
+        const auto peak = findPeakInBand(audioProcessor, sampleRate, low, high);
+        text << makeBandReport(frequencyBandNames[band], peak) << "\\n";
+    }
+
+    text << "\\nLos canales izquierdo y derecho se analizan por separado y se combinan por potencia. "
          << "Los picos dominantes no equivalen necesariamente a la frecuencia fundamental. "
          << "La precision depende del contenido, ruido, transitorios y frecuencia de muestreo.";
     return text;
@@ -554,37 +572,20 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::refreshAnalysis()
     result.setText(makeAnalysisText(), juce::dontSendNotification);
 }
 
-void CamiloSpectrumAnalyzerAudioProcessorEditor::readBass()
+void CamiloSpectrumAnalyzerAudioProcessorEditor::readSelectedBand()
 {
-    const auto peak = findPeakInBand(audioProcessor, audioProcessor.getSampleRateForDisplay(), 20.0, 250.0);
-    const auto message = makeBandReport("Graves", peak);
-#if JUCE_WINDOWS
-    if (!getNvdaSpeaker().speak(message))
-        juce::Logger::writeToLog("No se pudo comunicar con NVDA. Comprueba que NVDA este abierto y que nvdaControllerClient.dll este junto al plugin.");
-#else
-    juce::Logger::writeToLog("La lectura directa de NVDA solo esta disponible en Windows.");
-#endif
-    refreshAnalysis();
-}
+    const auto selected = bandSelector.getSelectedId();
+    if (selected < 1 || selected > 6)
+        return;
 
-void CamiloSpectrumAnalyzerAudioProcessorEditor::readMids()
-{
-    const auto peak = findPeakInBand(audioProcessor, audioProcessor.getSampleRateForDisplay(), 250.0, 4000.0);
-    const auto message = makeBandReport("Medios", peak);
-#if JUCE_WINDOWS
-    if (!getNvdaSpeaker().speak(message))
-        juce::Logger::writeToLog("No se pudo comunicar con NVDA. Comprueba que NVDA este abierto y que nvdaControllerClient.dll este junto al plugin.");
-#else
-    juce::Logger::writeToLog("La lectura directa de NVDA solo esta disponible en Windows.");
-#endif
-    refreshAnalysis();
-}
-
-void CamiloSpectrumAnalyzerAudioProcessorEditor::readHighs()
-{
+    const auto band = static_cast<size_t>(selected - 1);
     const auto sampleRate = audioProcessor.getSampleRateForDisplay();
-    const auto peak = findPeakInBand(audioProcessor, sampleRate, 4000.0, sampleRate * 0.5);
-    const auto message = makeBandReport("Agudos", peak);
+    const auto low = CamiloSpectrumAnalyzerAudioProcessor::frequencyBandEdges[band];
+    const auto high = band + 1 == CamiloSpectrumAnalyzerAudioProcessor::frequencyBandCount
+        ? sampleRate * 0.5
+        : CamiloSpectrumAnalyzerAudioProcessor::frequencyBandEdges[band + 1];
+    const auto peak = findPeakInBand(audioProcessor, sampleRate, low, high);
+    const auto message = makeBandReport(frequencyBandNames[band], peak);
 #if JUCE_WINDOWS
     if (!getNvdaSpeaker().speak(message))
         juce::Logger::writeToLog("No se pudo comunicar con NVDA. Comprueba que NVDA este abierto y que nvdaControllerClient.dll este junto al plugin.");
@@ -694,16 +695,18 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readHistoryReport()
                 << ". Posiciones musicales registradas: "
                 << juce::String(audioProcessor.getTimelinePointCount())
                 << ". Duracion aproximada: " << juce::String(seconds, 1) << " segundos. ";
-        const auto addBand = [&](const juce::String& name, double low, double high)
+        for (size_t band = 0; band < CamiloSpectrumAnalyzerAudioProcessor::frequencyBandCount; ++band)
         {
+            const auto low = CamiloSpectrumAnalyzerAudioProcessor::frequencyBandEdges[band];
+            const auto high = band + 1 == CamiloSpectrumAnalyzerAudioProcessor::frequencyBandCount
+                ? sampleRate * 0.5
+                : CamiloSpectrumAnalyzerAudioProcessor::frequencyBandEdges[band + 1];
             const auto average = findPeakInBand(audioProcessor, sampleRate, low, high, 1);
             const auto maximum = findPeakInBand(audioProcessor, sampleRate, low, high, 2);
-            message << name << ". Pico del promedio espectral: " << describePeak(average)
-                    << " Pico maximo registrado: " << describePeak(maximum) << " ";
-        };
-        addBand("Graves", 20.0, 250.0);
-        addBand("Medios", 250.0, 4000.0);
-        addBand("Agudos", 4000.0, sampleRate * 0.5);
+            message << frequencyBandNames[band] << ". Pico del promedio espectral: "
+                    << describePeak(average) << " Pico maximo registrado: "
+                    << describePeak(maximum) << " ";
+        }
         message << "El promedio representa la media de las magnitudes espectrales capturadas; los maximos conservan el mayor nivel observado en cada frecuencia.";
     }
     result.setText(message, juce::dontSendNotification);
@@ -719,12 +722,12 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readHistoryPeaks()
     juce::String message;
     if (frames == 0)
     {
-        message = "El historial esta vacio. Pulsa F8 para iniciar una captura mientras se reproduce audio.";
+        message = "El historial esta vacio. Inicia una captura con Ctrl más Alt más Espacio mientras se reproduce audio.";
     }
     else
     {
         const auto peaks = findTopPeaks(audioProcessor, audioProcessor.getSampleRateForDisplay(), 2);
-        message = "Los diez picos mas fuertes del historial, ordenados por nivel maximo registrado. ";
+        message = "Los diez picos más fuertes del historial, ordenados por nivel maximo registrado. ";
         int available = 0;
         for (int i = 0; i < static_cast<int>(peaks.size()); ++i)
         {
@@ -781,18 +784,17 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readTimelinePoint()
                     << "Compás de " << point.numerator << " por " << point.denominator
                     << ". Tempo comunicado por REAPER: " << juce::String(point.bpm, 2) << " BPM. ";
 
-            const char* names[] = { "Graves", "Medios", "Agudos" };
-            for (size_t band = 0; band < 3; ++band)
+            for (size_t band = 0; band < CamiloSpectrumAnalyzerAudioProcessor::frequencyBandCount; ++band)
             {
                 if (point.frequencies[band] <= 0.0 || point.magnitudes[band] <= 1.0e-9f)
                 {
-                    message << names[band] << ": sin pico significativo. ";
+                    message << frequencyBandNames[band] << ": sin pico significativo. ";
                     continue;
                 }
                 const auto amplitude = (4.0f * point.magnitudes[band])
                                      / static_cast<float>(CamiloSpectrumAnalyzerAudioProcessor::fftSize);
                 const auto levelDb = juce::Decibels::gainToDecibels(amplitude, -120.0f);
-                message << names[band] << ": " << juce::String(point.frequencies[band], 2)
+                message << frequencyBandNames[band] << ": " << juce::String(point.frequencies[band], 2)
                         << " hercios, " << juce::String(levelDb, 1) << " dBFS. ";
             }
             message << "Usa Ctrl más Alt más flecha izquierda o derecha para recorrer las posiciones.";
