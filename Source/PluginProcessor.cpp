@@ -63,9 +63,12 @@ float CamiloSpectrumAnalyzerAudioProcessor::getHistoryMaximumMagnitude(int bin) 
     return historyMaximums[static_cast<size_t>(bin)].load(std::memory_order_relaxed);
 }
 
-void CamiloSpectrumAnalyzerAudioProcessor::storeTimelinePoint(const TimelinePoint& point) noexcept
+void CamiloSpectrumAnalyzerAudioProcessor::storeTimelinePoint(const TimelinePoint& point, bool append) noexcept
 {
-    const auto writeIndex = timelineWriteCount.load(std::memory_order_relaxed);
+    const auto total = timelineWriteCount.load(std::memory_order_relaxed);
+    if (!append && total == 0)
+        append = true;
+    const auto writeIndex = append ? total : total - 1;
     auto& slot = timelinePoints[static_cast<size_t>(writeIndex % maxTimelinePoints)];
     auto stamp = slot.stamp.load(std::memory_order_relaxed);
     if ((stamp & 1u) != 0u)
@@ -83,7 +86,8 @@ void CamiloSpectrumAnalyzerAudioProcessor::storeTimelinePoint(const TimelinePoin
         slot.magnitudes[band].store(point.magnitudes[band], std::memory_order_relaxed);
     }
     slot.stamp.store(stamp + 2u, std::memory_order_release);
-    timelineWriteCount.fetch_add(1, std::memory_order_relaxed);
+    if (append)
+        timelineWriteCount.fetch_add(1, std::memory_order_relaxed);
 }
 
 int CamiloSpectrumAnalyzerAudioProcessor::getTimelinePointCount() const noexcept
@@ -180,47 +184,66 @@ void CamiloSpectrumAnalyzerAudioProcessor::analyseFrame(double ppqPosition, int 
         const auto bucket = (percent / resolution) * resolution;
         const auto beatNumber = beatOffset + 1;
 
-        if (actualBar != lastTimelineBar || beatNumber != lastTimelineBeat
-            || bucket != lastTimelineBucket)
-        {
-            TimelinePoint point;
-            point.bar = actualBar;
-            point.beat = beatNumber;
-            point.percent = bucket;
-            point.numerator = numerator;
-            point.denominator = denominator;
-            point.bpm = bpm;
+        const bool newBucket = actualBar != lastTimelineBar || beatNumber != lastTimelineBeat
+                            || bucket != lastTimelineBucket;
+        TimelinePoint point;
+        point.bar = actualBar;
+        point.beat = beatNumber;
+        point.percent = bucket;
+        point.numerator = numerator;
+        point.denominator = denominator;
+        point.bpm = bpm;
 
-            const auto sampleRate = currentSampleRate.load(std::memory_order_relaxed);
-            const auto binWidth = sampleRate / static_cast<double>(fftSize);
-            const auto findBandMaximum = [&](double lowHz, double highHz, size_t band)
+        const auto sampleRate = currentSampleRate.load(std::memory_order_relaxed);
+        const auto binWidth = sampleRate / static_cast<double>(fftSize);
+        const auto findBandMaximum = [&](double lowHz, double highHz, size_t band)
+        {
+            const auto first = juce::jlimit(1, spectrumBins - 1,
+                static_cast<int>(std::ceil(lowHz / binWidth)));
+            const auto last = juce::jlimit(1, spectrumBins - 1,
+                static_cast<int>(std::floor(juce::jmin(highHz, sampleRate * 0.5) / binWidth)));
+            float strongest = 0.0f;
+            int strongestBin = first;
+            for (int bin = first; bin <= last; ++bin)
             {
-                const auto first = juce::jlimit(1, spectrumBins - 1,
-                    static_cast<int>(std::ceil(lowHz / binWidth)));
-                const auto last = juce::jlimit(1, spectrumBins - 1,
-                    static_cast<int>(std::floor(juce::jmin(highHz, sampleRate * 0.5) / binWidth)));
-                float strongest = 0.0f;
-                int strongestBin = first;
-                for (int bin = first; bin <= last; ++bin)
+                const auto value = averagedSpectrum[static_cast<size_t>(bin)];
+                if (value > strongest)
                 {
-                    const auto value = averagedSpectrum[static_cast<size_t>(bin)];
-                    if (value > strongest)
+                    strongest = value;
+                    strongestBin = bin;
+                }
+            }
+            point.frequencies[band] = strongest > 1.0e-9f
+                ? static_cast<double>(strongestBin) * binWidth : 0.0;
+            point.magnitudes[band] = strongest;
+        };
+        findBandMaximum(20.0, 250.0, 0);
+        findBandMaximum(250.0, 4000.0, 1);
+        findBandMaximum(4000.0, sampleRate * 0.5, 2);
+
+        if (!newBucket)
+        {
+            const auto total = timelineWriteCount.load(std::memory_order_relaxed);
+            if (total > 0)
+            {
+                const auto& previous = timelinePoints[static_cast<size_t>((total - 1) % maxTimelinePoints)];
+                for (size_t band = 0; band < 3; ++band)
+                {
+                    const auto previousMagnitude = previous.magnitudes[band].load(std::memory_order_relaxed);
+                    if (previousMagnitude > point.magnitudes[band])
                     {
-                        strongest = value;
-                        strongestBin = bin;
+                        point.magnitudes[band] = previousMagnitude;
+                        point.frequencies[band] = previous.frequencies[band].load(std::memory_order_relaxed);
                     }
                 }
-                point.frequencies[band] = strongest > 1.0e-9f
-                    ? static_cast<double>(strongestBin) * binWidth : 0.0;
-                point.magnitudes[band] = strongest;
-            };
-            findBandMaximum(20.0, 250.0, 0);
-            findBandMaximum(250.0, 4000.0, 1);
-            findBandMaximum(4000.0, sampleRate * 0.5, 2);
-            storeTimelinePoint(point);
-            lastTimelineBar = actualBar;
-            lastTimelineBeat = beatNumber;
-            lastTimelineBucket = bucket;
+            }
+        }
+        storeTimelinePoint(point, newBucket);
+        if (newBucket)
+        {
+            lastTimelineBar.store(actualBar, std::memory_order_relaxed);
+            lastTimelineBeat.store(beatNumber, std::memory_order_relaxed);
+            lastTimelineBucket.store(bucket, std::memory_order_relaxed);
         }
     }
 
@@ -282,18 +305,17 @@ void CamiloSpectrumAnalyzerAudioProcessor::processBlock(juce::AudioBuffer<float>
                 numerator = signature->numerator;
                 denominator = signature->denominator;
             }
-            if (const auto bar = position->getBarCount())
-                barNumber = *bar + 1;
+            const auto barCount = position->getBarCount();
+            if (barCount)
+                barNumber = *barCount + 1;
+            const auto barLength = static_cast<double>(numerator) * 4.0
+                                 / static_cast<double>(juce::jmax(1, denominator));
             if (const auto barStart = position->getPpqPositionOfLastBarStart())
                 barStartPpq = *barStart;
             else
-            {
-                const auto barLength = static_cast<double>(numerator) * 4.0
-                                     / static_cast<double>(juce::jmax(1, denominator));
                 barStartPpq = std::floor(blockPpq / barLength) * barLength;
-                if (!position->getBarCount())
-                    barNumber = static_cast<int>(std::floor(blockPpq / barLength)) + 1;
-            }
+            if (!barCount)
+                barNumber = static_cast<int>(std::floor(blockPpq / barLength)) + 1;
         }
     }
 
