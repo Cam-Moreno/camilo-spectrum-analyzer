@@ -80,7 +80,7 @@ void CamiloSpectrumAnalyzerAudioProcessor::storeTimelinePoint(const TimelinePoin
     slot.numerator.store(point.numerator, std::memory_order_relaxed);
     slot.denominator.store(point.denominator, std::memory_order_relaxed);
     slot.bpm.store(point.bpm, std::memory_order_relaxed);
-    for (size_t band = 0; band < 3; ++band)
+    for (size_t band = 0; band < frequencyBandCount; ++band)
     {
         slot.frequencies[band].store(point.frequencies[band], std::memory_order_relaxed);
         slot.magnitudes[band].store(point.magnitudes[band], std::memory_order_relaxed);
@@ -118,7 +118,7 @@ bool CamiloSpectrumAnalyzerAudioProcessor::getTimelinePoint(
     destination.numerator = slot.numerator.load(std::memory_order_relaxed);
     destination.denominator = slot.denominator.load(std::memory_order_relaxed);
     destination.bpm = slot.bpm.load(std::memory_order_relaxed);
-    for (size_t band = 0; band < 3; ++band)
+    for (size_t band = 0; band < frequencyBandCount; ++band)
     {
         destination.frequencies[band] = slot.frequencies[band].load(std::memory_order_relaxed);
         destination.magnitudes[band] = slot.magnitudes[band].load(std::memory_order_relaxed);
@@ -217,9 +217,13 @@ void CamiloSpectrumAnalyzerAudioProcessor::analyseFrame(double ppqPosition, int 
                 ? static_cast<double>(strongestBin) * binWidth : 0.0;
             point.magnitudes[band] = strongest;
         };
-        findBandMaximum(20.0, 250.0, 0);
-        findBandMaximum(250.0, 4000.0, 1);
-        findBandMaximum(4000.0, sampleRate * 0.5, 2);
+        for (size_t band = 0; band < frequencyBandCount; ++band)
+        {
+            const auto low = frequencyBandEdges[band];
+            const auto high = band + 1 == frequencyBandCount
+                ? sampleRate * 0.5 : frequencyBandEdges[band + 1];
+            findBandMaximum(low, high, band);
+        }
 
         if (!newBucket)
         {
@@ -227,7 +231,7 @@ void CamiloSpectrumAnalyzerAudioProcessor::analyseFrame(double ppqPosition, int 
             if (total > 0)
             {
                 const auto& previous = timelinePoints[static_cast<size_t>((total - 1) % maxTimelinePoints)];
-                for (size_t band = 0; band < 3; ++band)
+                for (size_t band = 0; band < frequencyBandCount; ++band)
                 {
                     const auto previousMagnitude = previous.magnitudes[band].load(std::memory_order_relaxed);
                     if (previousMagnitude > point.magnitudes[band])
