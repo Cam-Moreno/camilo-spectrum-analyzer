@@ -814,9 +814,10 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::moveTimelineSelection(int offse
         return;
     }
     if (selectedTimelineIndex < 0)
-        selectedTimelineIndex = count - 1;
+        selectedTimelineIndex = offset < 0 ? count - 2 : count - 1;
     else
         selectedTimelineIndex = juce::jlimit(0, count - 1, selectedTimelineIndex + offset);
+    selectedTimelineIndex = juce::jlimit(0, count - 1, selectedTimelineIndex);
     readTimelinePoint();
 }
 
