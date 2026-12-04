@@ -384,6 +384,13 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     heading.setDescription("Analizador de espectro con lectura directa mediante NVDA.");
     addAndMakeVisible(heading);
 
+    for (auto* group : { &liveGroup, &tuningGroup, &historyGroup, &outputGroup })
+    {
+        group->setColour(juce::GroupComponent::outlineColourId, juce::Colour(0xff60758c));
+        group->setColour(juce::GroupComponent::textColourId, juce::Colour(0xffd8e3ef));
+        addAndMakeVisible(*group);
+    }
+
     const auto configureButton = [this](juce::TextButton& button,
                                         const juce::String& title,
                                         const juce::String& description,
@@ -437,7 +444,7 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     result.setWantsKeyboardFocus(false);
     result.setTitle("Resultados del análisis");
     result.setDescription("Resultados del analisis en vivo o del historial acumulado. F8 inicia una captura nueva, F9 la detiene, F10 lee el informe historico, F11 lee los picos historicos y F12 borra el historial.");
-    result.setText("F1 a F7: consultas en vivo. F8: iniciar captura nueva. F9: detener captura. F10: informe del historial. F11: picos historicos. F12: borrar historial.",
+    result.setText("Atajos: Ctrl+R resumen en vivo; Ctrl+P picos actuales; Ctrl+N nota fundamental; Ctrl+F frecuencia exacta; Ctrl+Espacio iniciar o detener captura; Ctrl+H informe del historial; Ctrl+Mayus+P picos históricos; Ctrl+Suprimir borrar historial.",
                    juce::dontSendNotification);
     result.setFont(juce::Font(15.0f));
     addAndMakeVisible(result);
@@ -452,37 +459,49 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::paint(juce::Graphics& g)
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::resized()
 {
-    auto area = getLocalBounds().reduced(24);
-    heading.setBounds(area.removeFromTop(48));
-    area.removeFromTop(12);
-    bassButton.setBounds(area.removeFromTop(42));
-    area.removeFromTop(7);
-    midsButton.setBounds(area.removeFromTop(42));
-    area.removeFromTop(7);
-    highsButton.setBounds(area.removeFromTop(42));
-    area.removeFromTop(7);
-    fullButton.setBounds(area.removeFromTop(42));
-    area.removeFromTop(7);
-    peaksButton.setBounds(area.removeFromTop(42));
-    area.removeFromTop(10);
-    frequencyLabel.setBounds(area.removeFromTop(24));
-    frequencyInput.setBounds(area.removeFromTop(34));
-    area.removeFromTop(6);
-    frequencyButton.setBounds(area.removeFromTop(38));
-    area.removeFromTop(6);
-    fundamentalButton.setBounds(area.removeFromTop(38));
-    area.removeFromTop(5);
-    startHistoryButton.setBounds(area.removeFromTop(34));
-    area.removeFromTop(5);
-    stopHistoryButton.setBounds(area.removeFromTop(34));
-    area.removeFromTop(5);
-    historyReportButton.setBounds(area.removeFromTop(34));
-    area.removeFromTop(5);
-    historyPeaksButton.setBounds(area.removeFromTop(34));
-    area.removeFromTop(5);
-    clearHistoryButton.setBounds(area.removeFromTop(34));
+    auto area = getLocalBounds().reduced(18);
+    heading.setBounds(area.removeFromTop(42));
     area.removeFromTop(8);
-    result.setBounds(area);
+
+    const int gap = 10;
+    const int columnWidth = (area.getWidth() - gap) / 2;
+    auto top = area.removeFromTop(300);
+    auto left = top.removeFromLeft(columnWidth);
+    top.removeFromLeft(gap);
+    auto right = top;
+
+    liveGroup.setBounds(left);
+    tuningGroup.setBounds(right);
+    historyGroup.setBounds(area.removeFromTop(190));
+    area.removeFromTop(8);
+    outputGroup.setBounds(area);
+
+    auto live = liveGroup.getBounds().reduced(12);
+    live.removeFromTop(20);
+    bassButton.setBounds(live.removeFromTop(34)); live.removeFromTop(5);
+    midsButton.setBounds(live.removeFromTop(34)); live.removeFromTop(5);
+    highsButton.setBounds(live.removeFromTop(34)); live.removeFromTop(5);
+    fullButton.setBounds(live.removeFromTop(34)); live.removeFromTop(5);
+    peaksButton.setBounds(live.removeFromTop(34));
+
+    auto tuning = tuningGroup.getBounds().reduced(12);
+    tuning.removeFromTop(20);
+    frequencyLabel.setBounds(tuning.removeFromTop(24));
+    frequencyInput.setBounds(tuning.removeFromTop(34)); tuning.removeFromTop(8);
+    frequencyButton.setBounds(tuning.removeFromTop(36)); tuning.removeFromTop(8);
+    fundamentalButton.setBounds(tuning.removeFromTop(36));
+
+    auto history = historyGroup.getBounds().reduced(12);
+    history.removeFromTop(20);
+    startHistoryButton.setBounds(history.removeFromTop(32)); history.removeFromTop(4);
+    stopHistoryButton.setBounds(history.removeFromTop(32)); history.removeFromTop(4);
+    historyReportButton.setBounds(history.removeFromTop(32)); history.removeFromTop(4);
+    historyPeaksButton.setBounds(history.removeFromTop(32)); history.removeFromTop(4);
+    clearHistoryButton.setBounds(history.removeFromTop(32));
+
+    auto output = outputGroup.getBounds().reduced(12);
+    output.removeFromTop(20);
+    result.setBounds(output);
 }
 
 juce::String CamiloSpectrumAnalyzerAudioProcessorEditor::makeAnalysisText() const
@@ -777,78 +796,32 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readTopPeaksList()
 bool CamiloSpectrumAnalyzerAudioProcessorEditor::keyPressed(const juce::KeyPress& key,
                                                               juce::Component*)
 {
-    if (key.getKeyCode() == juce::KeyPress::F1Key)
+    const auto modifiers = key.getModifiers();
+    if (!modifiers.isCtrlDown())
+        return false;
+
+    const auto code = key.getKeyCode();
+    if (code == juce::KeyPress::spaceKey)
     {
-        readBass();
+        if (audioProcessor.isHistoryRecording()) stopHistoryCapture();
+        else startHistoryCapture();
         return true;
     }
-    if (key.getKeyCode() == juce::KeyPress::F2Key)
+    if (code == 'R' || code == 'r') { readFullReport(); return true; }
+    if (code == 'P' || code == 'p')
     {
-        readMids();
+        if (modifiers.isShiftDown()) readHistoryPeaks();
+        else readTopPeaksList();
         return true;
     }
-    if (key.getKeyCode() == juce::KeyPress::F3Key)
-    {
-        readHighs();
-        return true;
-    }
-    if (key.getKeyCode() == juce::KeyPress::F4Key)
-    {
-        readFullReport();
-        return true;
-    }
-    if (key.getKeyCode() == juce::KeyPress::F5Key)
-    {
-        readTopPeaksList();
-        return true;
-    }
-    if (key.getKeyCode() == juce::KeyPress::F6Key)
+    if (code == 'N' || code == 'n') { readFundamentalNote(); return true; }
+    if (code == 'F' || code == 'f')
     {
         frequencyInput.grabKeyboardFocus();
         frequencyInput.selectAll();
         return true;
     }
-    if (key.getKeyCode() == juce::KeyPress::F7Key)
-    {
-        readFundamentalNote();
-        return true;
-    }
-    if (key.getKeyCode() == juce::KeyPress::F8Key)
-    {
-        startHistoryCapture();
-        return true;
-    }
-    if (key.getKeyCode() == juce::KeyPress::F9Key)
-    {
-        stopHistoryCapture();
-        return true;
-    }
-    if (key.getKeyCode() == juce::KeyPress::F10Key)
-    {
-        readHistoryReport();
-        return true;
-    }
-    if (key.getKeyCode() == juce::KeyPress::F11Key)
-    {
-        readHistoryPeaks();
-        return true;
-    }
-    if (key.getKeyCode() == juce::KeyPress::F12Key)
-    {
-        clearHistory();
-        return true;
-    }
-
-    const auto character = key.getTextCharacter();
-    if (character >= '1' && character <= '9')
-    {
-        readTopPeak(static_cast<int>(character - '1'));
-        return true;
-    }
-    if (character == '0')
-    {
-        readTopPeak(9);
-        return true;
-    }
+    if (code == 'H' || code == 'h') { readHistoryReport(); return true; }
+    if (code == juce::KeyPress::deleteKey) { clearHistory(); return true; }
     return false;
 }
