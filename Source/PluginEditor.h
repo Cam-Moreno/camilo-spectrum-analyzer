@@ -15,9 +15,7 @@ public:
 
 private:
     void refreshAnalysis();
-    void readBass();
-    void readMids();
-    void readHighs();
+    void readSelectedBand();
     void readFullReport();
     void readTopPeak(int index);
     void readTopPeaksList();
@@ -39,9 +37,9 @@ private:
     juce::GroupComponent historyGroup { "historyGroup", "Captura e historial" };
     juce::GroupComponent outputGroup { "outputGroup", "Resultados" };
     juce::TextEditor result;
-    juce::TextButton bassButton { "Leer graves" };
-    juce::TextButton midsButton { "Leer medios" };
-    juce::TextButton highsButton { "Leer agudos" };
+    juce::Label bandLabel { {}, "Banda de frecuencia:" };
+    juce::ComboBox bandSelector;
+    juce::TextButton readBandButton { "Consultar banda seleccionada" };
     juce::TextButton fullButton { "Informe completo" };
     juce::TextButton peaksButton { "Leer lista de 10 picos" };
     juce::Label frequencyLabel { {}, "Frecuencia en Hz:" };
