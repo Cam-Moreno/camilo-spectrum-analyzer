@@ -33,6 +33,11 @@ target_sources(CamiloSpectrumAnalyzer PRIVATE
 )
 
 target_compile_features(CamiloSpectrumAnalyzer PUBLIC cxx_std_17)
+
+# Keep Spanish accents and other Unicode text intact in MSVC string literals.
+if (MSVC)
+    target_compile_options(CamiloSpectrumAnalyzer PRIVATE /utf-8)
+endif()
 target_compile_definitions(CamiloSpectrumAnalyzer PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
