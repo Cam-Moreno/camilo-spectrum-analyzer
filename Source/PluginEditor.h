@@ -15,6 +15,7 @@ public:
 
 private:
     void refreshAnalysis();
+    void displayResult(const juce::String& text);
     void readSelectedBand();
     void readFullReport();
     void readTopPeak(int index);
