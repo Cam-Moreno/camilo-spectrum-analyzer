@@ -2,7 +2,7 @@
 
 Analizador de espectro VST3 para Windows y REAPER, desarrollado con JUCE y compilado mediante GitHub Actions.
 
-## Estado actual: prototipo 0.3 en validacion
+## Estado actual: prototipo 0.5 en validación
 
 ### Lectura directa con NVDA
 
@@ -14,7 +14,9 @@ Comandos cuando la ventana del plugin tiene el foco:
 - `F2`: leer el pico dominante de medios (250 Hz–4 kHz).
 - `F3`: leer el pico dominante de agudos (4 kHz–Nyquist).
 - `F4`: leer el informe completo.
-- `F5`: leer la lista de los diez picos espectrales más destacados. La tecla F6 enfoca el campo de frecuencia personalizada: escribe el valor en hercios y pulsa Enter para consultar su nivel estimado.
+- `F5`: leer la lista de los diez picos espectrales más destacados.
+- `F6`: enfocar el campo de frecuencia personalizada. Escribe una frecuencia en hercios (por ejemplo, `1000`) y pulsa Enter para consultar su nivel estimado en dBFS.
+- El botón «Consultar frecuencia» realiza la misma lectura. La consulta interpola la magnitud entre los bins vecinos de la FFT para la frecuencia solicitada; se basa en la última ventana de audio analizada y su precisión está limitada por la resolución espectral.
 - `1` a `9`: leer individualmente las posiciones 1 a 9 de esa lista.
 - `0`: leer la posición 10.
 
@@ -59,6 +61,7 @@ El proyecto utiliza JUCE 8.0.6, distribuido bajo AGPLv3 o licencia comercial. La
 ## Validación pendiente
 
 1. Confirmar la lectura directa de NVDA dentro de REAPER.
-2. Comprobar que F1–F5 y las teclas 1–0 llegan al plugin con la ventana enfocada y que el host no intercepta esas teclas. La tecla F6 enfoca el campo de frecuencia personalizada: escribe el valor en hercios y pulsa Enter para consultar su nivel estimado.
-3. Contrastar frecuencia y nivel con tonos de prueba conocidos en varias frecuencias de muestreo.
-4. Medir el comportamiento con ruido, transitorios y señales estéreo fuera de fase.
+2. Comprobar que F1–F6 y las teclas 1–0 llegan al plugin con la ventana enfocada y que el host no intercepta esas teclas.
+3. Verificar con tonos de prueba la consulta de frecuencia personalizada y su interpolación.
+4. Contrastar frecuencia y nivel con tonos de prueba conocidos en varias frecuencias de muestreo.
+5. Medir el comportamiento con ruido, transitorios y señales estéreo fuera de fase.
