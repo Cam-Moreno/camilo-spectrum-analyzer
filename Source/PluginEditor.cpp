@@ -99,6 +99,18 @@ NvdaSpeaker& getNvdaSpeaker()
 }
 #endif
 
+double estimateHistoryDurationSeconds(std::uint64_t frames, double sampleRate)
+{
+    if (frames == 0 || sampleRate <= 0.0)
+        return 0.0;
+
+    const auto coveredSamples =
+        static_cast<double>(CamiloSpectrumAnalyzerAudioProcessor::fftSize)
+        + static_cast<double>(frames - 1)
+          * CamiloSpectrumAnalyzerAudioProcessor::hopSize;
+    return coveredSamples / sampleRate;
+}
+
 float getMagnitudeForSource(const CamiloSpectrumAnalyzerAudioProcessor& processor,
                             int bin, int source)
 {
@@ -612,9 +624,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::stopHistoryCapture()
     audioProcessor.stopHistoryCapture();
     const auto frames = audioProcessor.getHistoryFrameCount();
     const auto sampleRate = audioProcessor.getSampleRateForDisplay();
-    const auto seconds = sampleRate > 0.0
-        ? (static_cast<double>(frames) * CamiloSpectrumAnalyzerAudioProcessor::hopSize / sampleRate)
-        : 0.0;
+    const auto seconds = estimateHistoryDurationSeconds(frames, sampleRate);
     const auto message = juce::String("Captura detenida. Se conservaron ")
         + juce::String(static_cast<juce::int64>(frames)) + " ventanas de analisis, aproximadamente "
         + juce::String(seconds, 1) + " segundos de audio.";
@@ -636,9 +646,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readHistoryReport()
     }
     else
     {
-        const auto seconds = sampleRate > 0.0
-            ? (static_cast<double>(frames) * CamiloSpectrumAnalyzerAudioProcessor::hopSize / sampleRate)
-            : 0.0;
+        const auto seconds = estimateHistoryDurationSeconds(frames, sampleRate);
         message << "INFORME DEL HISTORIAL. Ventanas acumuladas: "
                 << juce::String(static_cast<juce::int64>(frames))
                 << ". Duracion aproximada: " << juce::String(seconds, 1) << " segundos. ";
