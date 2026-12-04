@@ -2,7 +2,7 @@
 
 Analizador de espectro VST3 para Windows y REAPER, desarrollado con JUCE y compilado mediante GitHub Actions.
 
-## Estado actual: prototipo 0.5 en validación
+## Estado actual: prototipo con análisis en vivo e historial acumulado
 
 ### Lectura directa con NVDA
 
@@ -18,10 +18,21 @@ Comandos cuando la ventana del plugin tiene el foco:
 - `F6`: enfocar el campo de frecuencia personalizada. Escribe una frecuencia en hercios (por ejemplo, `1000`) y pulsa Enter para consultar su nivel estimado en dBFS.
 - El botón «Consultar frecuencia» realiza la misma lectura. La consulta interpola la magnitud entre los bins vecinos de la FFT para la frecuencia solicitada; se basa en la última ventana de audio analizada y su precisión está limitada por la resolución espectral.
 - `F7`: estimar la nota fundamental mediante análisis de la serie armónica. Lee la nota musical, frecuencia en Hz, desviación aproximada en cents y nivel estimado en dBFS. También hay un botón equivalente.
+- `F8`: iniciar una captura nueva. Borra el historial anterior y comienza a acumular espectros mientras el plugin recibe audio.
+- `F9`: detener la captura y conservar los datos acumulados para consultarlos después.
+- `F10`: leer un informe del historial. Informa el pico del promedio espectral y el máximo registrado en graves, medios y agudos, además del número de ventanas y duración aproximada.
+- `F11`: leer los diez picos más fuertes del historial, ordenados por el máximo nivel registrado en cada frecuencia.
+- `F12`: borrar el historial y detener la captura.
 - `1` a `9`: leer individualmente las posiciones 1 a 9 de esa lista.
 - `0`: leer la posición 10.
 
-La lista se calcula a partir de máximos locales del espectro, se ordena por magnitud y exige una separación mínima de cuatro bins entre picos para evitar informar varias veces el mismo tono. Si la señal no contiene diez picos diferenciados, las posiciones restantes se anuncian como no disponibles.
+La lista en vivo se calcula a partir de máximos locales del espectro, se ordena por magnitud y exige una separación mínima de cuatro bins entre picos para evitar informar varias veces el mismo tono. Si la señal no contiene diez picos diferenciados, las posiciones restantes se anuncian como no disponibles.
+
+### Historial acumulado
+
+La captura se inicia manualmente con F8 y se detiene con F9. Mientras está activa, el hilo de audio acumula cada ventana espectral suavizada mediante sumas y máximos por bin; las operaciones usan valores atómicos para que la consulta desde la interfaz no bloquee el procesamiento de audio. F10 informa el pico más fuerte del espectro promedio y el máximo observado por banda. F11 consulta los picos locales del espectro de máximos. F12 borra la captura.
+
+El promedio es una media temporal de magnitudes espectrales, no un promedio de presión sonora ni una medición RMS. El máximo es un historial tipo peak-hold por frecuencia: puede combinar máximos que ocurrieron en momentos diferentes y no representa necesariamente un único instante de la canción. El historial vive en memoria mientras la instancia del plugin permanece abierta; todavía no se guarda en un archivo ni se restaura al reabrir el proyecto. La captura registra audio siempre que el plugin reciba bloques de audio, por lo que conviene iniciarla justo antes de reproducir el fragmento que se desea estudiar y detenerla al terminar.
 
 También hay botones equivalentes en la interfaz. NVDA debe estar abierto. Si la DLL falta o NVDA no responde, el plugin registra el problema en el log de JUCE; la lectura directa no se debe considerar validada hasta probarla en REAPER con NVDA.
 
@@ -62,7 +73,8 @@ El proyecto utiliza JUCE 8.0.6, distribuido bajo AGPLv3 o licencia comercial. La
 ## Validación pendiente
 
 1. Confirmar la lectura directa de NVDA dentro de REAPER.
-2. Comprobar que F1–F6 y las teclas 1–0 llegan al plugin con la ventana enfocada y que el host no intercepta esas teclas.
+2. Comprobar que F1–F12 y las teclas 1–0 llegan al plugin con la ventana enfocada y que el host no intercepta esas teclas.
 3. Verificar con tonos de prueba la consulta de frecuencia personalizada y su interpolación.
 4. Contrastar frecuencia y nivel con tonos de prueba conocidos en varias frecuencias de muestreo.
-5. Medir el comportamiento con ruido, transitorios y señales estéreo fuera de fase.
+5. Validar promedio y peak-hold del historial frente a señales de prueba conocidas.
+6. Medir el comportamiento con ruido, transitorios y señales estéreo fuera de fase.
