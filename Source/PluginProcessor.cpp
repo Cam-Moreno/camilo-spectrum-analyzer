@@ -10,6 +10,7 @@ CamiloSpectrumAnalyzerAudioProcessor::CamiloSpectrumAnalyzerAudioProcessor()
 {
     for (auto& value : magnitudes)
         value.store(0.0f, std::memory_order_relaxed);
+    clearHistory();
 }
 
 void CamiloSpectrumAnalyzerAudioProcessor::prepareToPlay(double sampleRate, int)
