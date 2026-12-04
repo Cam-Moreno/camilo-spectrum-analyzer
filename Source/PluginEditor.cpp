@@ -611,7 +611,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readFullReport()
 #else
     juce::Logger::writeToLog("La lectura directa de NVDA solo esta disponible en Windows.");
 #endif
-    displayResult(message);
+    displayResult(report);
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::readTopPeak(int index)
@@ -874,7 +874,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readFundamentalNote()
 void CamiloSpectrumAnalyzerAudioProcessorEditor::readTopPeaksList()
 {
     const auto peaks = findTopPeaks(audioProcessor, audioProcessor.getSampleRateForDisplay());
-    juce::String message("Las diez frecuencias más destacadas, ordenadas de mayor a menor nivel. ");
+    juce::String message("DIEZ PICOS DEL ANÁLISIS EN VIVO\\nOrdenados de mayor a menor nivel.\\n\\n");
     int available = 0;
     for (int i = 0; i < static_cast<int>(peaks.size()); ++i)
     {
