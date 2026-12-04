@@ -35,6 +35,8 @@ void CamiloSpectrumAnalyzerAudioProcessor::clearHistory() noexcept
     for (auto& value : historyMaximums)
         value.store(0.0f, std::memory_order_relaxed);
     historyFrameCount.store(0, std::memory_order_relaxed);
+    timelineWriteCount.store(0, std::memory_order_relaxed);
+    lastTimelineBar = lastTimelineBeat = lastTimelineBucket = -1;
 }
 
 void CamiloSpectrumAnalyzerAudioProcessor::startHistoryCapture() noexcept
@@ -61,7 +63,77 @@ float CamiloSpectrumAnalyzerAudioProcessor::getHistoryMaximumMagnitude(int bin) 
     return historyMaximums[static_cast<size_t>(bin)].load(std::memory_order_relaxed);
 }
 
-void CamiloSpectrumAnalyzerAudioProcessor::analyseFrame() noexcept
+void CamiloSpectrumAnalyzerAudioProcessor::storeTimelinePoint(const TimelinePoint& point) noexcept
+{
+    const auto writeIndex = timelineWriteCount.load(std::memory_order_relaxed);
+    auto& slot = timelinePoints[static_cast<size_t>(writeIndex % maxTimelinePoints)];
+    auto stamp = slot.stamp.load(std::memory_order_relaxed);
+    if ((stamp & 1u) != 0u)
+        ++stamp;
+    slot.stamp.store(stamp + 1u, std::memory_order_release);
+    slot.bar.store(point.bar, std::memory_order_relaxed);
+    slot.beat.store(point.beat, std::memory_order_relaxed);
+    slot.percent.store(point.percent, std::memory_order_relaxed);
+    slot.numerator.store(point.numerator, std::memory_order_relaxed);
+    slot.denominator.store(point.denominator, std::memory_order_relaxed);
+    slot.bpm.store(point.bpm, std::memory_order_relaxed);
+    for (size_t band = 0; band < 3; ++band)
+    {
+        slot.frequencies[band].store(point.frequencies[band], std::memory_order_relaxed);
+        slot.magnitudes[band].store(point.magnitudes[band], std::memory_order_relaxed);
+    }
+    slot.stamp.store(stamp + 2u, std::memory_order_release);
+    timelineWriteCount.fetch_add(1, std::memory_order_relaxed);
+}
+
+int CamiloSpectrumAnalyzerAudioProcessor::getTimelinePointCount() const noexcept
+{
+    return static_cast<int>(juce::jmin<std::uint64_t>(
+        timelineWriteCount.load(std::memory_order_relaxed), maxTimelinePoints));
+}
+
+bool CamiloSpectrumAnalyzerAudioProcessor::getTimelinePoint(
+    int chronologicalIndex, TimelinePoint& destination) const noexcept
+{
+    const auto total = timelineWriteCount.load(std::memory_order_relaxed);
+    const auto available = juce::jmin<std::uint64_t>(total, maxTimelinePoints);
+    if (chronologicalIndex < 0 || static_cast<std::uint64_t>(chronologicalIndex) >= available)
+        return false;
+
+    const auto oldest = total - available;
+    const auto slotIndex = static_cast<size_t>((oldest + static_cast<std::uint64_t>(chronologicalIndex))
+                                                % maxTimelinePoints);
+    const auto& slot = timelinePoints[slotIndex];
+    const auto before = slot.stamp.load(std::memory_order_acquire);
+    if (before == 0 || (before & 1u) != 0u)
+        return false;
+
+    destination.bar = slot.bar.load(std::memory_order_relaxed);
+    destination.beat = slot.beat.load(std::memory_order_relaxed);
+    destination.percent = slot.percent.load(std::memory_order_relaxed);
+    destination.numerator = slot.numerator.load(std::memory_order_relaxed);
+    destination.denominator = slot.denominator.load(std::memory_order_relaxed);
+    destination.bpm = slot.bpm.load(std::memory_order_relaxed);
+    for (size_t band = 0; band < 3; ++band)
+    {
+        destination.frequencies[band] = slot.frequencies[band].load(std::memory_order_relaxed);
+        destination.magnitudes[band] = slot.magnitudes[band].load(std::memory_order_relaxed);
+    }
+    const auto after = slot.stamp.load(std::memory_order_acquire);
+    return before == after && (after & 1u) == 0u;
+}
+
+void CamiloSpectrumAnalyzerAudioProcessor::setTimelineResolutionPercent(int percent) noexcept
+{
+    if (percent != 1 && percent != 5 && percent != 10)
+        percent = 10;
+    timelineResolutionPercent.store(percent, std::memory_order_relaxed);
+}
+
+void CamiloSpectrumAnalyzerAudioProcessor::analyseFrame(double ppqPosition, int barNumber,
+                                                          double barStartPpq, int numerator,
+                                                          int denominator, double bpm,
+                                                          bool musicalPositionValid) noexcept
 {
     // Analyse left and right independently. Averaging their power avoids phase
     // cancellation that can occur when stereo channels are simply summed.
@@ -88,6 +160,70 @@ void CamiloSpectrumAnalyzerAudioProcessor::analyseFrame() noexcept
         auto& average = averagedSpectrum[static_cast<size_t>(bin)];
         average += smoothing * (powerMean - average);
         magnitudes[static_cast<size_t>(bin)].store(average, std::memory_order_relaxed);
+    }
+
+    if (historyRecording.load(std::memory_order_relaxed) && musicalPositionValid
+        && denominator > 0 && numerator > 0 && ppqPosition >= 0.0)
+    {
+        const auto beatLength = 4.0 / static_cast<double>(denominator);
+        const auto barLength = beatLength * static_cast<double>(numerator);
+        auto relativePpq = ppqPosition - barStartPpq;
+        if (relativePpq < 0.0)
+            relativePpq = 0.0;
+        const auto barsFromStart = static_cast<int>(std::floor(relativePpq / barLength));
+        const auto actualBar = juce::jmax(1, barNumber + barsFromStart);
+        const auto withinBar = relativePpq - static_cast<double>(barsFromStart) * barLength;
+        const auto beatOffset = juce::jlimit(0, numerator - 1,
+            static_cast<int>(std::floor(withinBar / beatLength)));
+        const auto withinBeat = withinBar - static_cast<double>(beatOffset) * beatLength;
+        const auto percent = juce::jlimit(0, 99,
+            static_cast<int>(std::floor((withinBeat / beatLength) * 100.0)));
+        const auto resolution = timelineResolutionPercent.load(std::memory_order_relaxed);
+        const auto bucket = (percent / resolution) * resolution;
+        const auto beatNumber = beatOffset + 1;
+
+        if (actualBar != lastTimelineBar || beatNumber != lastTimelineBeat
+            || bucket != lastTimelineBucket)
+        {
+            TimelinePoint point;
+            point.bar = actualBar;
+            point.beat = beatNumber;
+            point.percent = bucket;
+            point.numerator = numerator;
+            point.denominator = denominator;
+            point.bpm = bpm;
+
+            const auto sampleRate = currentSampleRate.load(std::memory_order_relaxed);
+            const auto binWidth = sampleRate / static_cast<double>(fftSize);
+            const auto findBandMaximum = [&](double lowHz, double highHz, size_t band)
+            {
+                const auto first = juce::jlimit(1, spectrumBins - 1,
+                    static_cast<int>(std::ceil(lowHz / binWidth)));
+                const auto last = juce::jlimit(1, spectrumBins - 1,
+                    static_cast<int>(std::floor(juce::jmin(highHz, sampleRate * 0.5) / binWidth)));
+                float strongest = 0.0f;
+                int strongestBin = first;
+                for (int bin = first; bin <= last; ++bin)
+                {
+                    const auto value = averagedSpectrum[static_cast<size_t>(bin)];
+                    if (value > strongest)
+                    {
+                        strongest = value;
+                        strongestBin = bin;
+                    }
+                }
+                point.frequencies[band] = strongest > 1.0e-9f
+                    ? static_cast<double>(strongestBin) * binWidth : 0.0;
+                point.magnitudes[band] = strongest;
+            };
+            findBandMaximum(20.0, 250.0, 0);
+            findBandMaximum(250.0, 4000.0, 1);
+            findBandMaximum(4000.0, sampleRate * 0.5, 2);
+            storeTimelinePoint(point);
+            lastTimelineBar = actualBar;
+            lastTimelineBeat = beatNumber;
+            lastTimelineBucket = bucket;
+        }
     }
 
     // Capture one smoothed spectrum frame without blocking the audio thread.
@@ -129,15 +265,57 @@ void CamiloSpectrumAnalyzerAudioProcessor::processBlock(juce::AudioBuffer<float>
     const auto* left = inputChannels > 0 ? buffer.getReadPointer(0) : nullptr;
     const auto* right = inputChannels > 1 ? buffer.getReadPointer(1) : left;
 
+    bool musicalPositionValid = false;
+    double blockPpq = 0.0, barStartPpq = 0.0, bpm = 0.0;
+    int barNumber = 1, numerator = 4, denominator = 4;
+    if (auto* playHead = getPlayHead())
+    {
+        if (const auto position = playHead->getPosition())
+        {
+            if (const auto ppq = position->getPpqPosition())
+            {
+                blockPpq = *ppq;
+                musicalPositionValid = true;
+            }
+            if (const auto tempo = position->getBpm())
+                bpm = *tempo;
+            if (const auto signature = position->getTimeSignature())
+            {
+                numerator = signature->numerator;
+                denominator = signature->denominator;
+            }
+            if (const auto bar = position->getBarCount())
+                barNumber = *bar + 1;
+            if (const auto barStart = position->getPpqPositionOfLastBarStart())
+                barStartPpq = *barStart;
+            else
+            {
+                const auto barLength = static_cast<double>(numerator) * 4.0
+                                     / static_cast<double>(juce::jmax(1, denominator));
+                barStartPpq = std::floor(blockPpq / barLength) * barLength;
+                if (!position->getBarCount())
+                    barNumber = static_cast<int>(std::floor(blockPpq / barLength)) + 1;
+            }
+        }
+    }
+
+    int samplesProcessed = 0;
+    const auto sampleRate = currentSampleRate.load(std::memory_order_relaxed);
     for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
     {
         leftFifo[static_cast<size_t>(fifoIndex)] = left != nullptr ? left[sample] : 0.0f;
         rightFifo[static_cast<size_t>(fifoIndex)] = right != nullptr ? right[sample] : 0.0f;
         ++fifoIndex;
+        ++samplesProcessed;
 
         if (fifoIndex == fftSize)
         {
-            analyseFrame();
+            const auto centreSample = juce::jmax(0, samplesProcessed - fftSize / 2);
+            const auto framePpq = musicalPositionValid && bpm > 0.0 && sampleRate > 0.0
+                ? blockPpq + (static_cast<double>(centreSample) / sampleRate) * (bpm / 60.0)
+                : blockPpq;
+            analyseFrame(framePpq, barNumber, barStartPpq, numerator, denominator,
+                         bpm, musicalPositionValid && bpm > 0.0);
 
             // 75 percent overlap: retain the most recent three quarters.
             std::move(leftFifo.begin() + hopSize, leftFifo.end(), leftFifo.begin());
