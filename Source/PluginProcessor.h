@@ -33,6 +33,13 @@ public:
     static constexpr int spectrumBins = fftSize / 2 + 1;
 
     float getMagnitude(int bin) const noexcept;
+    float getHistoryAverageMagnitude(int bin) const noexcept;
+    float getHistoryMaximumMagnitude(int bin) const noexcept;
+    uint64_t getHistoryFrameCount() const noexcept { return historyFrameCount.load(std::memory_order_relaxed); }
+    bool isHistoryRecording() const noexcept { return historyRecording.load(std::memory_order_relaxed); }
+    void startHistoryCapture() noexcept;
+    void stopHistoryCapture() noexcept { historyRecording.store(false, std::memory_order_relaxed); }
+    void clearHistory() noexcept;
     double getSampleRateForDisplay() const noexcept { return currentSampleRate.load(std::memory_order_relaxed); }
 
 private:
@@ -46,6 +53,10 @@ private:
     std::array<float, spectrumBins> leftSpectrum {};
     std::array<float, spectrumBins> averagedSpectrum {};
     std::array<std::atomic<float>, spectrumBins> magnitudes {};
+    std::array<std::atomic<float>, spectrumBins> historySums {};
+    std::array<std::atomic<float>, spectrumBins> historyMaximums {};
+    std::atomic<uint64_t> historyFrameCount { 0 };
+    std::atomic<bool> historyRecording { false };
     int fifoIndex = 0;
     std::atomic<double> currentSampleRate { 44100.0 };
 
