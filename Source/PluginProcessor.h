@@ -33,8 +33,8 @@ public:
     static constexpr int hopSize = fftSize / 4;
     static constexpr int spectrumBins = fftSize / 2 + 1;
     static constexpr size_t frequencyBandCount = 6;
-    static constexpr std::array<double, frequencyBandCount + 1> frequencyBandEdges
-        { 20.0, 60.0, 250.0, 500.0, 2000.0, 6000.0, 20000.0 };
+    static constexpr std::array<double, frequencyBandCount> frequencyBandEdges
+        { 20.0, 60.0, 250.0, 500.0, 2000.0, 6000.0 };
 
     float getMagnitude(int bin) const noexcept;
     float getHistoryAverageMagnitude(int bin) const noexcept;
