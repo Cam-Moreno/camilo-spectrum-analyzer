@@ -19,6 +19,8 @@ private:
     void readMids();
     void readHighs();
     void readFullReport();
+    void readTopPeak(int index);
+    void readTopPeaksList();
     juce::String makeAnalysisText() const;
 
     CamiloSpectrumAnalyzerAudioProcessor& audioProcessor;
@@ -28,6 +30,7 @@ private:
     juce::TextButton midsButton { "Leer medios (F2)" };
     juce::TextButton highsButton { "Leer agudos (F3)" };
     juce::TextButton fullButton { "Informe completo (F4)" };
+    juce::TextButton peaksButton { "Leer lista de 10 picos (F5)" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CamiloSpectrumAnalyzerAudioProcessorEditor)
 };
