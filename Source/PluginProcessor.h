@@ -36,6 +36,26 @@ public:
     float getMagnitude(int bin) const noexcept;
     float getHistoryAverageMagnitude(int bin) const noexcept;
     float getHistoryMaximumMagnitude(int bin) const noexcept;
+
+    struct TimelinePoint
+    {
+        int bar = 0;
+        int beat = 0;
+        int percent = 0;
+        int numerator = 4;
+        int denominator = 4;
+        double bpm = 0.0;
+        std::array<double, 3> frequencies {};
+        std::array<float, 3> magnitudes {};
+    };
+    static constexpr int maxTimelinePoints = 2048;
+    int getTimelinePointCount() const noexcept;
+    bool getTimelinePoint(int chronologicalIndex, TimelinePoint& destination) const noexcept;
+    void setTimelineResolutionPercent(int percent) noexcept;
+    int getTimelineResolutionPercent() const noexcept
+    {
+        return timelineResolutionPercent.load(std::memory_order_relaxed);
+    }
     std::uint64_t getHistoryFrameCount() const noexcept { return historyFrameCount.load(std::memory_order_relaxed); }
     bool isHistoryRecording() const noexcept { return historyRecording.load(std::memory_order_relaxed); }
     void startHistoryCapture() noexcept;
@@ -44,7 +64,10 @@ public:
     double getSampleRateForDisplay() const noexcept { return currentSampleRate.load(std::memory_order_relaxed); }
 
 private:
-    void analyseFrame() noexcept;
+    void analyseFrame(double ppqPosition, int barNumber, double barStartPpq,
+                      int numerator, int denominator, double bpm,
+                      bool musicalPositionValid) noexcept;
+    void storeTimelinePoint(const TimelinePoint& point) noexcept;
 
     juce::dsp::FFT fft { fftOrder };
     juce::dsp::WindowingFunction<float> window { fftSize, juce::dsp::WindowingFunction<float>::hann };
@@ -60,6 +83,22 @@ private:
     std::atomic<bool> historyRecording { false };
     int fifoIndex = 0;
     std::atomic<double> currentSampleRate { 44100.0 };
+
+    struct AtomicTimelinePoint
+    {
+        std::atomic<std::uint64_t> stamp { 0 };
+        std::atomic<int> bar { 0 }, beat { 0 }, percent { 0 };
+        std::atomic<int> numerator { 4 }, denominator { 4 };
+        std::atomic<double> bpm { 0.0 };
+        std::array<std::atomic<double>, 3> frequencies {};
+        std::array<std::atomic<float>, 3> magnitudes {};
+    };
+    std::array<AtomicTimelinePoint, maxTimelinePoints> timelinePoints {};
+    std::atomic<std::uint64_t> timelineWriteCount { 0 };
+    std::atomic<int> timelineResolutionPercent { 10 };
+    int lastTimelineBar = -1;
+    int lastTimelineBeat = -1;
+    int lastTimelineBucket = -1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CamiloSpectrumAnalyzerAudioProcessor)
 };
