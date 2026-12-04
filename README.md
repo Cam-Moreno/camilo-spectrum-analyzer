@@ -17,17 +17,19 @@ Comandos cuando la ventana del plugin tiene el foco:
 - `Ctrl+Alt+Espacio`: iniciar una captura nueva o detener la captura activa.
 - `Ctrl+Alt+H`: leer el informe del historial.
 - `Ctrl+Alt+Mayús+P`: leer los picos históricos.
+- `Ctrl+Alt+T`: leer la posición musical seleccionada en la cronología.
+- `Ctrl+Alt+Flecha izquierda/derecha`: recorrer las posiciones cronológicas anteriores o siguientes.
 - `Ctrl+Alt+Suprimir`: borrar el historial.
 
 Se retiraron los atajos F1–F12 y las teclas numéricas para evitar una asignación dispersa y reducir conflictos con REAPER. Las acciones menos frecuentes siguen disponibles mediante los controles agrupados de la interfaz.
 
-La interfaz se organiza en cuatro bloques: análisis en vivo, frecuencia y afinación, captura e historial, y resultados.
+La interfaz se organiza en cuatro bloques: análisis en vivo, frecuencia y afinación, captura e historial, y resultados. El bloque de historial permite elegir la resolución de la cronología musical: cada 10 %, 5 % o 1 % del pulso.
 
 La lista en vivo se calcula a partir de máximos locales del espectro, se ordena por magnitud y exige una separación mínima de cuatro bins entre picos para evitar informar varias veces el mismo tono. Si la señal no contiene diez picos diferenciados, las posiciones restantes se anuncian como no disponibles.
 
 ### Historial acumulado
 
-La captura se inicia manualmente con F8 y se detiene con F9. Mientras está activa, el hilo de audio acumula cada ventana espectral suavizada mediante sumas y máximos por bin; las operaciones usan valores atómicos para que la consulta desde la interfaz no bloquee el procesamiento de audio. F10 informa el pico más fuerte del espectro promedio y el máximo observado por banda. F11 consulta los picos locales del espectro de máximos. F12 borra la captura.
+La captura se inicia y detiene con `Ctrl+Alt+Espacio`. Mientras está activa, el hilo de audio acumula cada ventana espectral suavizada mediante sumas y máximos por bin. Además, cuando REAPER proporciona posición musical, se registra una cronología con compás, pulso y porcentaje dentro del pulso. El porcentaje comienza en 0 % al inicio del pulso y llega hasta el último intervalo anterior al siguiente pulso; el comienzo del pulso siguiente vuelve a 0 %. En cada intervalo se conserva el pico máximo observado en graves, medios y agudos. La cronología admite hasta 2048 posiciones y se puede recorrer con `Ctrl+Alt+Flecha izquierda/derecha`; `Ctrl+Alt+T` lee el punto seleccionado. El selector permite elegir intervalos de 10 %, 5 % o 1 % del pulso. La resolución efectiva también depende de la frecuencia de actualización de la FFT: elegir 1 % no crea por sí solo más muestras de audio ni garantiza que todos los intervalos tengan una lectura. Si el host no comunica PPQ y tempo, la cronología musical no se registra; el historial acumulado tradicional sigue funcionando. `Ctrl+Alt+H` informa el pico más fuerte del espectro promedio y el máximo observado por banda. `Ctrl+Alt+Mayús+P` consulta los picos locales del espectro de máximos. `Ctrl+Alt+Suprimir` borra la captura.
 
 El promedio es una media temporal de magnitudes espectrales, no un promedio de presión sonora ni una medición RMS. El máximo es un historial tipo peak-hold por frecuencia: puede combinar máximos que ocurrieron en momentos diferentes y no representa necesariamente un único instante de la canción. El historial vive en memoria mientras la instancia del plugin permanece abierta; todavía no se guarda en un archivo ni se restaura al reabrir el proyecto. La captura registra audio siempre que el plugin reciba bloques de audio, por lo que conviene iniciarla justo antes de reproducir el fragmento que se desea estudiar y detenerla al terminar.
 
