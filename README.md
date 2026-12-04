@@ -17,6 +17,7 @@ Comandos cuando la ventana del plugin tiene el foco:
 - `F5`: leer la lista de los diez picos espectrales más destacados.
 - `F6`: enfocar el campo de frecuencia personalizada. Escribe una frecuencia en hercios (por ejemplo, `1000`) y pulsa Enter para consultar su nivel estimado en dBFS.
 - El botón «Consultar frecuencia» realiza la misma lectura. La consulta interpola la magnitud entre los bins vecinos de la FFT para la frecuencia solicitada; se basa en la última ventana de audio analizada y su precisión está limitada por la resolución espectral.
+- `F7`: estimar la nota fundamental mediante análisis de la serie armónica. Lee la nota musical, frecuencia en Hz, desviación aproximada en cents y nivel estimado en dBFS. También hay un botón equivalente.
 - `1` a `9`: leer individualmente las posiciones 1 a 9 de esa lista.
 - `0`: leer la posición 10.
 
@@ -40,7 +41,7 @@ La resolución real depende de la frecuencia de muestreo del proyecto. A 44,1 kH
 
 El plugin informa el pico espectral más fuerte dentro de cada banda; no afirma que sea siempre la frecuencia fundamental de la nota o instrumento. La interpolación mejora la estimación de tonos estables, pero no elimina errores por ruido, transitorios, señales con varios parciales cercanos o baja relación señal/ruido. Los niveles dBFS son estimaciones de amplitud de pico y deben contrastarse con señales de referencia antes de usarse como medición calibrada.
 
-El analizador combina las potencias de L y R para una lectura general. No ofrece todavía resultados independientes por canal, medición RMS, ponderación perceptual ni detección de tono fundamental.
+El analizador combina las potencias de L y R para una lectura general. No ofrece todavía resultados independientes por canal, medición RMS ni ponderación perceptual. La detección de nota fundamental usa una estimación espectral por suma armónica: es útil sobre todo con una nota estable y aislada, pero no equivale a un detector polifónico y puede confundirse con acordes, percusión, ruido o transitorios.
 
 ## Compilación
 
