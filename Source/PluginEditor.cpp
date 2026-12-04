@@ -463,7 +463,7 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     result.setWantsKeyboardFocus(false);
     result.setTitle("Resultados del análisis");
     result.setDescription("Resultados del analisis en vivo o del historial acumulado. F8 inicia una captura nueva, F9 la detiene, F10 lee el informe historico, F11 lee los picos historicos y F12 borra el historial.");
-    result.setText("Atajos: Ctrl+Alt+R resumen en vivo; Ctrl+Alt+P picos actuales; Ctrl+Alt+N nota fundamental; Ctrl+Alt+F frecuencia exacta; Ctrl+Alt+Espacio iniciar o detener captura; Ctrl+Alt+H informe del historial; Ctrl+Alt+Mayus+P picos históricos; Ctrl+Alt+Suprimir borrar historial.",
+    result.setText("Atajos: Ctrl+Alt+R resumen en vivo; Ctrl+Alt+P picos actuales; Ctrl+Alt+N nota fundamental; Ctrl+Alt+F frecuencia exacta; Ctrl+Alt+Espacio iniciar o detener captura; Ctrl+Alt+H informe del historial; Ctrl+Alt+Mayus+P picos históricos; Ctrl+Alt+T leer posición musical; Ctrl+Alt+flechas izquierda y derecha recorrer posiciones; Ctrl+Alt+Suprimir borrar historial.",
                    juce::dontSendNotification);
     result.setFont(juce::Font(15.0f));
     addAndMakeVisible(result);
@@ -691,6 +691,8 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readHistoryReport()
         const auto seconds = estimateHistoryDurationSeconds(frames, sampleRate);
         message << "INFORME DEL HISTORIAL. Ventanas acumuladas: "
                 << juce::String(static_cast<juce::int64>(frames))
+                << ". Posiciones musicales registradas: "
+                << juce::String(audioProcessor.getTimelinePointCount())
                 << ". Duracion aproximada: " << juce::String(seconds, 1) << " segundos. ";
         const auto addBand = [&](const juce::String& name, double low, double high)
         {
