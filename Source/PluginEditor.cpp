@@ -672,17 +672,10 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::startHistoryCapture()
 void CamiloSpectrumAnalyzerAudioProcessorEditor::stopHistoryCapture()
 {
     audioProcessor.stopHistoryCapture();
-    const auto frames = audioProcessor.getHistoryFrameCount();
-    const auto sampleRate = audioProcessor.getSampleRateForDisplay();
-    const auto seconds = estimateHistoryDurationSeconds(frames, sampleRate);
-    const auto message = juce::String("Captura detenida. Se conservaron ")
-        + juce::String(static_cast<juce::int64>(frames)) + " ventanas de analisis, aproximadamente "
-        + juce::String(seconds, 1) + " segundos de audio.";
-    displayResult(message);
-#if JUCE_WINDOWS
-    if (!getNvdaSpeaker().speak(message))
-        juce::Logger::writeToLog("No se pudo comunicar con NVDA al detener la captura.");
-#endif
+
+    // Stopping a capture should immediately present the accumulated analysis,
+    // not replace the results area with a one-line confirmation.
+    readHistoryReport();
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::readHistoryReport()
@@ -698,6 +691,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readHistoryReport()
     {
         const auto seconds = estimateHistoryDurationSeconds(frames, sampleRate);
         message << "INFORME DEL HISTORIAL\n\n"
+                << "Estado de captura: " << (audioProcessor.isHistoryRecording() ? "activa" : "detenida") << "\n"
                 << "Ventanas acumuladas: " << juce::String(static_cast<juce::int64>(frames)) << "\n"
                 << "Posiciones musicales registradas: "
                 << juce::String(audioProcessor.getTimelinePointCount()) << "\n"
