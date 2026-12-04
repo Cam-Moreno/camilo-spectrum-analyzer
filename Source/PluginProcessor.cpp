@@ -167,9 +167,7 @@ void CamiloSpectrumAnalyzerAudioProcessor::analyseFrame(double ppqPosition, int 
     {
         const auto beatLength = 4.0 / static_cast<double>(denominator);
         const auto barLength = beatLength * static_cast<double>(numerator);
-        auto relativePpq = ppqPosition - barStartPpq;
-        if (relativePpq < 0.0)
-            relativePpq = 0.0;
+        const auto relativePpq = ppqPosition - barStartPpq;
         const auto barsFromStart = static_cast<int>(std::floor(relativePpq / barLength));
         const auto actualBar = juce::jmax(1, barNumber + barsFromStart);
         const auto withinBar = relativePpq - static_cast<double>(barsFromStart) * barLength;
@@ -310,7 +308,7 @@ void CamiloSpectrumAnalyzerAudioProcessor::processBlock(juce::AudioBuffer<float>
 
         if (fifoIndex == fftSize)
         {
-            const auto centreSample = juce::jmax(0, samplesProcessed - fftSize / 2);
+            const auto centreSample = samplesProcessed - fftSize / 2;
             const auto framePpq = musicalPositionValid && bpm > 0.0 && sampleRate > 0.0
                 ? blockPpq + (static_cast<double>(centreSample) / sampleRate) * (bpm / 60.0)
                 : blockPpq;
