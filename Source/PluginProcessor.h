@@ -2,6 +2,7 @@
 #include <JuceHeader.h>
 #include <array>
 #include <atomic>
+#include <cstdint>
 
 class CamiloSpectrumAnalyzerAudioProcessor final : public juce::AudioProcessor
 {
@@ -35,7 +36,7 @@ public:
     float getMagnitude(int bin) const noexcept;
     float getHistoryAverageMagnitude(int bin) const noexcept;
     float getHistoryMaximumMagnitude(int bin) const noexcept;
-    uint64_t getHistoryFrameCount() const noexcept { return historyFrameCount.load(std::memory_order_relaxed); }
+    std::uint64_t getHistoryFrameCount() const noexcept { return historyFrameCount.load(std::memory_order_relaxed); }
     bool isHistoryRecording() const noexcept { return historyRecording.load(std::memory_order_relaxed); }
     void startHistoryCapture() noexcept;
     void stopHistoryCapture() noexcept { historyRecording.store(false, std::memory_order_relaxed); }
@@ -55,7 +56,7 @@ private:
     std::array<std::atomic<float>, spectrumBins> magnitudes {};
     std::array<std::atomic<float>, spectrumBins> historySums {};
     std::array<std::atomic<float>, spectrumBins> historyMaximums {};
-    std::atomic<uint64_t> historyFrameCount { 0 };
+    std::atomic<std::uint64_t> historyFrameCount { 0 };
     std::atomic<bool> historyRecording { false };
     int fifoIndex = 0;
     std::atomic<double> currentSampleRate { 44100.0 };
