@@ -32,6 +32,10 @@ private:
 
     CamiloSpectrumAnalyzerAudioProcessor& audioProcessor;
     juce::Label heading;
+    juce::GroupComponent liveGroup { "liveGroup", "Análisis en vivo" };
+    juce::GroupComponent tuningGroup { "tuningGroup", "Frecuencia y afinación" };
+    juce::GroupComponent historyGroup { "historyGroup", "Captura e historial" };
+    juce::GroupComponent outputGroup { "outputGroup", "Resultados" };
     juce::TextEditor result;
     juce::TextButton bassButton { "Leer graves (F1)" };
     juce::TextButton midsButton { "Leer medios (F2)" };
