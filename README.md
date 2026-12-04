@@ -10,21 +10,18 @@ El paquete incluye la biblioteca oficial NVDA Controller Client de NV Access. El
 
 Comandos cuando la ventana del plugin tiene el foco:
 
-- `F1`: leer el pico dominante de graves (20–250 Hz).
-- `F2`: leer el pico dominante de medios (250 Hz–4 kHz).
-- `F3`: leer el pico dominante de agudos (4 kHz–Nyquist).
-- `F4`: leer el informe completo.
-- `F5`: leer la lista de los diez picos espectrales más destacados.
-- `F6`: enfocar el campo de frecuencia personalizada. Escribe una frecuencia en hercios (por ejemplo, `1000`) y pulsa Enter para consultar su nivel estimado en dBFS.
-- El botón «Consultar frecuencia» realiza la misma lectura. La consulta interpola la magnitud entre los bins vecinos de la FFT para la frecuencia solicitada; se basa en la última ventana de audio analizada y su precisión está limitada por la resolución espectral.
-- `F7`: estimar la nota fundamental mediante análisis de la serie armónica. Lee la nota musical, frecuencia en Hz, desviación aproximada en cents y nivel estimado en dBFS. También hay un botón equivalente.
-- `F8`: iniciar una captura nueva. Borra el historial anterior y comienza a acumular espectros mientras el plugin recibe audio.
-- `F9`: detener la captura y conservar los datos acumulados para consultarlos después.
-- `F10`: leer un informe del historial. Informa el pico del promedio espectral y el máximo registrado en graves, medios y agudos, además del número de ventanas y duración aproximada.
-- `F11`: leer los diez picos más fuertes del historial, ordenados por el máximo nivel registrado en cada frecuencia.
-- `F12`: borrar el historial y detener la captura.
-- `1` a `9`: leer individualmente las posiciones 1 a 9 de esa lista.
-- `0`: leer la posición 10.
+- `Ctrl+R`: leer el resumen del análisis en vivo.
+- `Ctrl+P`: leer los picos actuales.
+- `Ctrl+N`: estimar la nota fundamental.
+- `Ctrl+F`: enfocar el campo de frecuencia; escribe los hercios y pulsa Enter.
+- `Ctrl+Espacio`: iniciar una captura nueva o detener la captura activa.
+- `Ctrl+H`: leer el informe del historial.
+- `Ctrl+Mayús+P`: leer los picos históricos.
+- `Ctrl+Suprimir`: borrar el historial.
+
+Se retiraron los atajos F1–F12 y las teclas numéricas para evitar una asignación dispersa y reducir conflictos con REAPER. Las acciones menos frecuentes siguen disponibles mediante los controles agrupados de la interfaz.
+
+La interfaz se organiza en cuatro bloques: análisis en vivo, frecuencia y afinación, captura e historial, y resultados.
 
 La lista en vivo se calcula a partir de máximos locales del espectro, se ordena por magnitud y exige una separación mínima de cuatro bins entre picos para evitar informar varias veces el mismo tono. Si la señal no contiene diez picos diferenciados, las posiciones restantes se anuncian como no disponibles.
 
