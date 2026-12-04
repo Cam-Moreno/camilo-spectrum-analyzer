@@ -10,14 +10,14 @@ El paquete incluye la biblioteca oficial NVDA Controller Client de NV Access. El
 
 Comandos cuando la ventana del plugin tiene el foco:
 
-- `Ctrl+R`: leer el resumen del análisis en vivo.
-- `Ctrl+P`: leer los picos actuales.
-- `Ctrl+N`: estimar la nota fundamental.
-- `Ctrl+F`: enfocar el campo de frecuencia; escribe los hercios y pulsa Enter.
-- `Ctrl+Espacio`: iniciar una captura nueva o detener la captura activa.
-- `Ctrl+H`: leer el informe del historial.
-- `Ctrl+Mayús+P`: leer los picos históricos.
-- `Ctrl+Suprimir`: borrar el historial.
+- `Ctrl+Alt+R`: leer el resumen del análisis en vivo.
+- `Ctrl+Alt+P`: leer los picos actuales.
+- `Ctrl+Alt+N`: estimar la nota fundamental.
+- `Ctrl+Alt+F`: enfocar el campo de frecuencia; escribe los hercios y pulsa Enter.
+- `Ctrl+Alt+Espacio`: iniciar una captura nueva o detener la captura activa.
+- `Ctrl+Alt+H`: leer el informe del historial.
+- `Ctrl+Alt+Mayús+P`: leer los picos históricos.
+- `Ctrl+Alt+Suprimir`: borrar el historial.
 
 Se retiraron los atajos F1–F12 y las teclas numéricas para evitar una asignación dispersa y reducir conflictos con REAPER. Las acciones menos frecuentes siguen disponibles mediante los controles agrupados de la interfaz.
 
