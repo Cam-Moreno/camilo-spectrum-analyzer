@@ -27,6 +27,8 @@ private:
     void stopHistoryCapture();
     void readHistoryReport();
     void readHistoryPeaks();
+    void readTimelinePoint();
+    void moveTimelineSelection(int offset);
     void clearHistory();
     juce::String makeAnalysisText() const;
 
@@ -51,6 +53,10 @@ private:
     juce::TextButton historyReportButton { "Informe del historial (F10)" };
     juce::TextButton historyPeaksButton { "Picos del historial (F11)" };
     juce::TextButton clearHistoryButton { "Borrar historial (F12)" };
+    juce::Label timelineResolutionLabel { {}, "Resolución temporal:" };
+    juce::ComboBox timelineResolution;
+    juce::TextButton timelineReadButton { "Leer posición seleccionada" };
+    int selectedTimelineIndex = -1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CamiloSpectrumAnalyzerAudioProcessorEditor)
 };
