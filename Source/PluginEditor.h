@@ -2,6 +2,15 @@
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
 
+class RejectResultEditing final : public juce::TextEditor::InputFilter
+{
+public:
+    juce::String filterNewText(juce::TextEditor&, const juce::String&) override
+    {
+        return {};
+    }
+};
+
 class CamiloSpectrumAnalyzerAudioProcessorEditor final : public juce::AudioProcessorEditor,
                                                           private juce::KeyListener
 {
@@ -37,7 +46,7 @@ private:
     juce::GroupComponent tuningGroup { "tuningGroup", "Frecuencia y afinación" };
     juce::GroupComponent historyGroup { "historyGroup", "Captura e historial" };
     juce::GroupComponent outputGroup { "outputGroup", "Resultados" };
-    juce::TextEditor result;
+    RejectResultEditing rejectResultEditing;\n    juce::TextEditor result;
     juce::Label bandLabel { {}, "Banda de frecuencia:" };
     juce::ComboBox bandSelector;
     juce::TextButton readBandButton { "Consultar banda seleccionada" };
