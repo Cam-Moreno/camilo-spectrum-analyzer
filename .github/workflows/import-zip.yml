@@ -37,9 +37,11 @@ jobs:
           }
 
           $sourceRoot = $cmake.Directory.FullName
-          Get-ChildItem -LiteralPath $sourceRoot -Force | ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination $env:GITHUB_WORKSPACE -Recurse -Force
-          }
+          Get-ChildItem -LiteralPath $sourceRoot -Force |
+            Where-Object { $_.Name -ne ".github" } |
+            ForEach-Object {
+              Copy-Item -LiteralPath $_.FullName -Destination $env:GITHUB_WORKSPACE -Recurse -Force
+            }
 
           if (!(Test-Path (Join-Path $env:GITHUB_WORKSPACE "Source/PluginEditor.cpp"))) {
             throw "La extracción no dejó los archivos Source esperados."
