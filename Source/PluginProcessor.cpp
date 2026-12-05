@@ -15,6 +15,9 @@ CamiloSpectrumAnalyzerAudioProcessor::CamiloSpectrumAnalyzerAudioProcessor()
 
 void CamiloSpectrumAnalyzerAudioProcessor::prepareToPlay(double sampleRate, int)
 {
+    // The host may call prepareToPlay again (block size change, transport or
+    // graph changes). The capture is only discarded when the bin width changes.
+    const auto sampleRateChanged = std::abs(currentSampleRate.load(std::memory_order_relaxed) - sampleRate) > 0.5;
     currentSampleRate.store(sampleRate, std::memory_order_relaxed);
     fifoIndex = 0;
     leftFifo.fill(0.0f);
@@ -24,19 +27,28 @@ void CamiloSpectrumAnalyzerAudioProcessor::prepareToPlay(double sampleRate, int)
     averagedSpectrum.fill(0.0f);
     for (auto& value : magnitudes)
         value.store(0.0f, std::memory_order_relaxed);
-    clearHistory();
+    if (sampleRateChanged)
+        clearHistory();
 }
 
-void CamiloSpectrumAnalyzerAudioProcessor::clearHistory() noexcept
+void CamiloSpectrumAnalyzerAudioProcessor::resetHistoryData() noexcept
 {
-    historyRecording.store(false, std::memory_order_relaxed);
     for (auto& value : historySums)
         value.store(0.0f, std::memory_order_relaxed);
     for (auto& value : historyMaximums)
         value.store(0.0f, std::memory_order_relaxed);
     historyFrameCount.store(0, std::memory_order_relaxed);
     timelineWriteCount.store(0, std::memory_order_relaxed);
-    lastTimelineBar = lastTimelineBeat = lastTimelineBucket = -1;
+    lastTimelineBar.store(-1, std::memory_order_relaxed);
+    lastTimelineBeat.store(-1, std::memory_order_relaxed);
+    lastTimelineBucket.store(-1, std::memory_order_relaxed);
+}
+
+void CamiloSpectrumAnalyzerAudioProcessor::clearHistory() noexcept
+{
+    historyRecording.store(false, std::memory_order_relaxed);
+    resetHistoryData();
+    historyClearPending.store(true, std::memory_order_release);
 }
 
 void CamiloSpectrumAnalyzerAudioProcessor::startHistoryCapture() noexcept
@@ -195,34 +207,14 @@ void CamiloSpectrumAnalyzerAudioProcessor::analyseFrame(double ppqPosition, int 
         point.bpm = bpm;
 
         const auto sampleRate = currentSampleRate.load(std::memory_order_relaxed);
-        const auto binWidth = sampleRate / static_cast<double>(fftSize);
-        const auto findBandMaximum = [&](double lowHz, double highHz, size_t band)
-        {
-            const auto first = juce::jlimit(1, spectrumBins - 1,
-                static_cast<int>(std::ceil(lowHz / binWidth)));
-            const auto last = juce::jlimit(1, spectrumBins - 1,
-                static_cast<int>(std::floor(juce::jmin(highHz, sampleRate * 0.5) / binWidth)));
-            float strongest = 0.0f;
-            int strongestBin = first;
-            for (int bin = first; bin <= last; ++bin)
-            {
-                const auto value = averagedSpectrum[static_cast<size_t>(bin)];
-                if (value > strongest)
-                {
-                    strongest = value;
-                    strongestBin = bin;
-                }
-            }
-            point.frequencies[band] = strongest > 1.0e-9f
-                ? static_cast<double>(strongestBin) * binWidth : 0.0;
-            point.magnitudes[band] = strongest;
-        };
         for (size_t band = 0; band < frequencyBandCount; ++band)
         {
             const auto low = frequencyBandEdges[band];
             const auto high = band + 1 == frequencyBandCount
                 ? sampleRate * 0.5 : frequencyBandEdges[band + 1];
-            findBandMaximum(low, high, band);
+            const auto peak = analysis::findBandPeak(averagedSpectrum.data(), sampleRate, low, high);
+            point.frequencies[band] = peak.valid ? peak.frequency : 0.0;
+            point.magnitudes[band] = peak.valid ? peak.magnitude : 0.0f;
         }
 
         if (!newBucket)
@@ -281,6 +273,8 @@ void CamiloSpectrumAnalyzerAudioProcessor::processBlock(juce::AudioBuffer<float>
                                                           juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
+    if (historyClearPending.exchange(false, std::memory_order_acquire))
+        resetHistoryData();
     const auto inputChannels = getTotalNumInputChannels();
     const auto outputChannels = getTotalNumOutputChannels();
 
@@ -293,9 +287,9 @@ void CamiloSpectrumAnalyzerAudioProcessor::processBlock(juce::AudioBuffer<float>
     bool musicalPositionValid = false;
     double blockPpq = 0.0, barStartPpq = 0.0, bpm = 0.0;
     int barNumber = 1, numerator = 4, denominator = 4;
-    if (auto* playHead = getPlayHead())
+    if (auto* host = getPlayHead())
     {
-        if (const auto position = playHead->getPosition())
+        if (const auto position = host->getPosition())
         {
             if (const auto ppq = position->getPpqPosition())
             {
@@ -347,6 +341,36 @@ void CamiloSpectrumAnalyzerAudioProcessor::processBlock(juce::AudioBuffer<float>
             fifoIndex = fftSize - hopSize;
         }
     }
+}
+
+bool CamiloSpectrumAnalyzerAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
+{
+    const auto& input = layouts.getMainInputChannelSet();
+    const auto& output = layouts.getMainOutputChannelSet();
+    return input == output
+        && (input == juce::AudioChannelSet::stereo() || input == juce::AudioChannelSet::mono());
+}
+
+void CamiloSpectrumAnalyzerAudioProcessor::getStateInformation(juce::MemoryBlock& destination)
+{
+    juce::XmlElement xml("CamiloSpectrumAnalyzer");
+    xml.setAttribute("version", 1);
+    xml.setAttribute("timelineResolution", getTimelineResolutionPercent());
+    xml.setAttribute("customFrequency", getCustomFrequency());
+    xml.setAttribute("middleCOctave", getMiddleCOctave());
+    copyXmlToBinary(xml, destination);
+}
+
+void CamiloSpectrumAnalyzerAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
+{
+    const auto xml = getXmlFromBinary(data, sizeInBytes);
+    if (xml == nullptr || !xml->hasTagName("CamiloSpectrumAnalyzer"))
+        return;
+
+    setTimelineResolutionPercent(xml->getIntAttribute("timelineResolution", 10));
+    const auto frequency = xml->getDoubleAttribute("customFrequency", 1000.0);
+    setCustomFrequency(frequency > 0.0 ? frequency : 1000.0);
+    setMiddleCOctave(xml->getIntAttribute("middleCOctave", 4));
 }
 
 float CamiloSpectrumAnalyzerAudioProcessor::getMagnitude(int bin) const noexcept

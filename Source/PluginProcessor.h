@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include "SpectrumAnalysis.h"
 
 class CamiloSpectrumAnalyzerAudioProcessor final : public juce::AudioProcessor
 {
@@ -12,6 +13,7 @@ public:
 
     void prepareToPlay(double, int) override;
     void releaseResources() override {}
+    using juce::AudioProcessor::processBlock;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -25,13 +27,14 @@ public:
     void setCurrentProgram(int) override {}
     const juce::String getProgramName(int) override { return {}; }
     void changeProgramName(int, const juce::String&) override {}
-    void getStateInformation(juce::MemoryBlock&) override {}
-    void setStateInformation(const void*, int) override {}
+    void getStateInformation(juce::MemoryBlock&) override;
+    void setStateInformation(const void*, int) override;
+    bool isBusesLayoutSupported(const BusesLayout&) const override;
 
-    static constexpr int fftOrder = 15;
-    static constexpr int fftSize = 1 << fftOrder;
+    static constexpr int fftOrder = analysis::fftOrder;
+    static constexpr int fftSize = analysis::fftSize;
     static constexpr int hopSize = fftSize / 4;
-    static constexpr int spectrumBins = fftSize / 2 + 1;
+    static constexpr int spectrumBins = analysis::spectrumBins;
     static constexpr size_t frequencyBandCount = 6;
     static constexpr std::array<double, frequencyBandCount> frequencyBandEdges
         { 20.0, 60.0, 250.0, 500.0, 2000.0, 6000.0 };
@@ -66,14 +69,26 @@ public:
     void clearHistory() noexcept;
     double getSampleRateForDisplay() const noexcept { return currentSampleRate.load(std::memory_order_relaxed); }
 
+    // Settings saved with the project.
+    void setCustomFrequency(double hertz) noexcept { customFrequency.store(hertz, std::memory_order_relaxed); }
+    double getCustomFrequency() const noexcept { return customFrequency.load(std::memory_order_relaxed); }
+    // 4: middle C is "Do 4" (MIDI / scientific). 3: middle C is "Do 3" (Yamaha).
+    void setMiddleCOctave(int octave) noexcept { middleCOctave.store(octave == 3 ? 3 : 4, std::memory_order_relaxed); }
+    int getMiddleCOctave() const noexcept { return middleCOctave.load(std::memory_order_relaxed); }
+
 private:
     void analyseFrame(double ppqPosition, int barNumber, double barStartPpq,
                       int numerator, int denominator, double bpm,
                       bool musicalPositionValid) noexcept;
     void storeTimelinePoint(const TimelinePoint& point, bool append) noexcept;
+    // Zeroes the accumulated data (not the recording flag). Called from the UI
+    // thread and again by the audio thread at the next block, so a clear that
+    // races with a frame being accumulated cannot leave stale data behind.
+    void resetHistoryData() noexcept;
 
     juce::dsp::FFT fft { fftOrder };
-    juce::dsp::WindowingFunction<float> window { fftSize, juce::dsp::WindowingFunction<float>::hann };
+    // normalise = false keeps the Hann coherent gain at 0.5, which magnitudeToAmplitude() assumes.
+    juce::dsp::WindowingFunction<float> window { fftSize, juce::dsp::WindowingFunction<float>::hann, false };
     std::array<float, fftSize> leftFifo {};
     std::array<float, fftSize> rightFifo {};
     std::array<float, fftSize * 2> fftData {};
@@ -84,8 +99,11 @@ private:
     std::array<std::atomic<float>, spectrumBins> historyMaximums {};
     std::atomic<std::uint64_t> historyFrameCount { 0 };
     std::atomic<bool> historyRecording { false };
+    std::atomic<bool> historyClearPending { false };
     int fifoIndex = 0;
     std::atomic<double> currentSampleRate { 44100.0 };
+    std::atomic<double> customFrequency { 1000.0 };
+    std::atomic<int> middleCOctave { 4 };
 
     struct AtomicTimelinePoint
     {
