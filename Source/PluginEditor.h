@@ -46,7 +46,8 @@ private:
     juce::GroupComponent tuningGroup { "tuningGroup", "Frecuencia y afinación" };
     juce::GroupComponent historyGroup { "historyGroup", "Captura e historial" };
     juce::GroupComponent outputGroup { "outputGroup", "Resultados" };
-    RejectResultEditing rejectResultEditing;\n    juce::TextEditor result;
+    RejectResultEditing rejectResultEditing;
+    juce::TextEditor result;
     juce::Label bandLabel { {}, "Banda de frecuencia:" };
     juce::ComboBox bandSelector;
     juce::TextButton readBandButton { "Consultar banda seleccionada" };
