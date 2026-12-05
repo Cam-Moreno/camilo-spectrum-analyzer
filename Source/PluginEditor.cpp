@@ -471,12 +471,12 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     addAndMakeVisible(timelineReadButton);
 
     result.setMultiLine(true);
-    result.setReadOnly(true);
+    // Keep the native text-navigation caret active for screen readers.\n    // User text insertion is blocked by rejectResultEditing instead of\n    // JUCE's read-only mode, whose Windows accessibility bridge can expose\n    // multiline content as a non-navigable text range in some screen readers.\n    result.setReadOnly(false);\n    result.setInputFilter(&rejectResultEditing, false);
     result.setScrollbarsShown(true);
     result.setCaretVisible(true);
     result.setWantsKeyboardFocus(true);
     result.setTitle("Cuadro de lectura de resultados");
-    result.setDescription("Cuadro multilínea de solo lectura. Después de generar un informe, usa las flechas para recorrerlo línea por línea y las combinaciones de navegación de texto de NVDA para revisar palabras y caracteres. Puedes seleccionar y copiar el contenido.");
+    result.setDescription("Cuadro multilínea de resultados. La escritura está bloqueada; usa las flechas para recorrer líneas y las combinaciones de navegación de texto de NVDA para revisar palabras y caracteres. Puedes seleccionar y copiar el contenido.");
     result.setText("Atajos: Ctrl+Alt+R resumen en vivo; Ctrl+Alt+P picos actuales; Ctrl+Alt+N nota fundamental; Ctrl+Alt+F frecuencia exacta; Ctrl+Alt+Espacio iniciar o detener captura; Ctrl+Alt+H informe del historial; Ctrl+Alt+Mayus+P picos históricos; Ctrl+Alt+T leer posición musical; Ctrl+Alt+flechas izquierda y derecha recorrer posiciones; Ctrl+Alt+Suprimir borrar historial.",
                    juce::dontSendNotification);
     result.setFont(juce::Font(15.0f));
