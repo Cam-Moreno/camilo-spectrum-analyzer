@@ -5,6 +5,7 @@ on:
     branches: [ main ]
     paths:
       - ".github/workflows/import-zip.yml"
+      - "camilo-spectrum-analyzer-fixed.zip"
   workflow_dispatch:
 
 permissions:
