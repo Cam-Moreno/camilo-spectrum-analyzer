@@ -2,78 +2,88 @@
 
 Analizador de espectro VST3 para Windows y REAPER, desarrollado con JUCE y compilado mediante GitHub Actions.
 
-## Estado actual: prototipo con análisis en vivo e historial acumulado
+## Estado actual: prototipo con análisis en vivo, historial acumulado y pruebas automáticas
 
 ### Lectura directa con NVDA
 
-El paquete incluye la biblioteca oficial NVDA Controller Client de NV Access. El plugin carga la DLL desde su propia carpeta VST3 y usa la API `nvdaController_testIfRunning` y `nvdaController_speakText` para enviar las lecturas directamente a NVDA. No depende de que NVDA pueda inspeccionar los controles gráficos del plugin.
+El paquete incluye la biblioteca oficial NVDA Controller Client de NV Access. El plugin carga la DLL desde su propia carpeta VST3 y usa la API `nvdaController_testIfRunning` y `nvdaController_speakText` para enviar las lecturas directamente a NVDA. No depende de que NVDA pueda inspeccionar los controles gráficos del plugin. Cada lectura se muestra primero en el cuadro de resultados y se envía a NVDA unos 150 ms después, para que el anuncio del cambio de foco no la interrumpa.
 
-Comandos cuando la ventana del plugin tiene el foco:
+Comandos cuando la ventana del plugin tiene el foco (usa el Alt izquierdo: en Windows, la tecla Alt derecha se interpreta como AltGr y no cuenta como Ctrl+Alt):
 
 - `Ctrl+Alt+R`: leer el resumen del análisis en vivo.
-- `Ctrl+Alt+P`: leer los picos actuales.
+- `Ctrl+Alt+P`: leer los diez picos actuales.
 - `Ctrl+Alt+N`: estimar la nota fundamental.
 - `Ctrl+Alt+F`: enfocar el campo de frecuencia; escribe los hercios y pulsa Enter.
-- `Ctrl+Alt+Espacio`: iniciar una captura nueva o detener la captura activa.
+- `Ctrl+Alt+Espacio`: iniciar una captura nueva o detener la captura activa (al detenerla se lee el informe).
 - `Ctrl+Alt+H`: leer el informe del historial.
 - `Ctrl+Alt+Mayús+P`: leer los picos históricos.
 - `Ctrl+Alt+T`: leer la posición musical seleccionada en la cronología.
 - `Ctrl+Alt+Flecha izquierda/derecha`: recorrer las posiciones cronológicas anteriores o siguientes.
-- `Ctrl+Alt+Suprimir`: borrar el historial.
+- `Ctrl+Alt+B`: borrar el historial. (`Ctrl+Alt+Suprimir` no puede usarse: Windows lo reserva.)
 
-Se retiraron los atajos F1–F12 y las teclas numéricas para evitar una asignación dispersa y reducir conflictos con REAPER. Las acciones menos frecuentes siguen disponibles mediante los controles agrupados de la interfaz.
+Los atajos funcionan también con el foco en el cuadro de resultados o en el campo de frecuencia. Si REAPER se queda con alguna combinación antes de que llegue al plugin, activa en la ventana del efecto la opción de enviar todo el teclado al plugin; las acciones siguen disponibles con Tab y Enter en los botones.
 
-La interfaz se organiza en cuatro bloques: análisis en vivo, frecuencia y afinación, captura e historial, y resultados. El bloque de historial permite elegir la resolución de la cronología musical: cada 10 %, 5 % o 1 % del pulso.
+El cuadro de resultados conserva el cursor de texto para que NVDA pueda recorrerlo; se puede seleccionar y copiar, pero no se puede modificar (ni con teclado ni desde el menú contextual).
 
-La lista en vivo se calcula a partir de máximos locales del espectro, se ordena por magnitud y exige una separación mínima de cuatro bins entre picos para evitar informar varias veces el mismo tono. Si la señal no contiene diez picos diferenciados, las posiciones restantes se anuncian como no disponibles.
+### Interfaz
+
+Cuatro bloques: análisis en vivo, frecuencia y afinación, captura e historial, y resultados. La ventana es redimensionable. La resolución temporal de la cronología, la última frecuencia consultada y la numeración de octavas se guardan con el proyecto.
+
+**Numeración de octavas.** Por defecto el Do central (MIDI 60, 261,63 Hz) se llama "Do 4", como en el estándar MIDI. Los teclados Yamaha lo llaman "Do 3"; hay un selector para elegir la convención.
 
 ### Historial acumulado
 
-La captura se inicia y detiene con `Ctrl+Alt+Espacio`. Mientras está activa, el hilo de audio acumula cada ventana espectral suavizada mediante sumas y máximos por bin. Además, cuando REAPER proporciona posición musical, se registra una cronología con compás, pulso y porcentaje dentro del pulso. El porcentaje comienza en 0 % al inicio del pulso y llega hasta el último intervalo anterior al siguiente pulso; el comienzo del pulso siguiente vuelve a 0 %. En cada intervalo se conserva el pico máximo observado en cada una de las seis bandas: subgraves, graves, medios graves, medios, medios agudos y agudos. La cronología admite hasta 2048 posiciones y se puede recorrer con `Ctrl+Alt+Flecha izquierda/derecha`; `Ctrl+Alt+T` lee el punto seleccionado. El selector permite elegir intervalos de 10 %, 5 % o 1 % del pulso. La resolución efectiva también depende de la frecuencia de actualización de la FFT: elegir 1 % no crea por sí solo más muestras de audio ni garantiza que todos los intervalos tengan una lectura. Si el host no comunica PPQ y tempo, la cronología musical no se registra; el historial acumulado tradicional sigue funcionando. `Ctrl+Alt+H` informa el pico más fuerte del espectro promedio y el máximo observado por banda. `Ctrl+Alt+Mayús+P` consulta los picos locales del espectro de máximos. `Ctrl+Alt+Suprimir` borra la captura.
+Mientras la captura está activa, el hilo de audio acumula cada ventana espectral suavizada mediante sumas y máximos por bin. Si REAPER proporciona posición musical (PPQ y tempo), se registra además una cronología con compás, pulso y porcentaje dentro del pulso, con el pico de cada una de las seis bandas. Admite hasta 2048 posiciones.
 
-El promedio es una media temporal de magnitudes espectrales, no un promedio de presión sonora ni una medición RMS. El máximo es un historial tipo peak-hold por frecuencia: puede combinar máximos que ocurrieron en momentos diferentes y no representa necesariamente un único instante de la canción. El historial vive en memoria mientras la instancia del plugin permanece abierta; todavía no se guarda en un archivo ni se restaura al reabrir el proyecto. La captura registra audio siempre que el plugin reciba bloques de audio, por lo que conviene iniciarla justo antes de reproducir el fragmento que se desea estudiar y detenerla al terminar.
-
-También hay botones equivalentes en la interfaz. NVDA debe estar abierto. Si la DLL falta o NVDA no responde, el plugin registra el problema en el log de JUCE; la lectura directa no se debe considerar validada hasta probarla en REAPER con NVDA.
+- **La precisión temporal es limitada.** Cada lectura del espectro abarca unos 743 ms a 44,1 kHz y llega cada 186 ms. A 120 BPM, una lectura equivale a casi un pulso y medio, y llega aproximadamente cada 37 % de pulso. Por eso elegir 1 % o 5 % no aumenta la resolución real: la mayoría de las posiciones quedarán sin lectura. La posición registrada corresponde al centro de la ventana de análisis.
+- **Número de compás.** El wrapper VST3 de JUCE no recibe el número de compás del host, así que se calcula a partir del PPQ suponiendo una métrica constante y que el compás 1 empieza en el PPQ 0. Los cambios de tempo no afectan, pero sí los cambios de compás y el desfase de inicio de proyecto de REAPER. Contrasta el compás con la regla de REAPER.
+- El promedio es una media temporal de magnitudes espectrales, no una medición RMS. El máximo es un peak-hold por frecuencia y puede combinar instantes distintos.
+- Borrar, iniciar y detener son seguros frente al hilo de audio: si un borrado coincide con una ventana en proceso, el hilo de audio repite el borrado en el siguiente bloque.
+- Si REAPER vuelve a preparar el plugin con la misma frecuencia de muestreo, la captura se conserva; solo se descarta si cambia la frecuencia de muestreo.
+- El historial vive en memoria; no se guarda en el proyecto.
+- Si el host no comunica PPQ y tempo, la cronología musical no se registra; el historial acumulado sí.
 
 ### Análisis espectral
 
-- FFT de 32768 muestras.
-- Solapamiento del 75 %: nueva lectura de espectro cada 8192 muestras.
-- Resolución nominal de aproximadamente 1,35 Hz por bin a 44,1 kHz y 1,46 Hz por bin a 48 kHz.
-- Ventana Hann y estimación de frecuencia de pico mediante interpolación parabólica en magnitudes logarítmicas.
-- Análisis independiente de los canales izquierdo y derecho; combinación por potencia para evitar cancelaciones de fase de una suma mono.
-- Suavizado exponencial corto para estabilizar la lectura.
-- Estimación de amplitud y nivel dBFS con corrección de ganancia coherente de la ventana Hann.
+- FFT de 32768 muestras, solapamiento del 75 % (nueva lectura cada 8192 muestras).
+- Resolución nominal de unos 1,35 Hz por bin a 44,1 kHz y 1,46 Hz a 48 kHz.
+- Ventana Hann sin normalizar (ganancia coherente 0,5). Un seno de amplitud 1 da 0 dBFS.
+- Frecuencia del pico por interpolación parabólica en magnitudes logarítmicas; el nivel se corrige dividiendo por la respuesta exacta de la ventana Hann en el desplazamiento estimado. En las pruebas, el error de frecuencia es menor que 0,02 bins y el de nivel menor que 0,05 dB para tonos estables.
+- Los picos de una banda son máximos locales: la falda o un lóbulo lateral de un pico de otra banda no se informa como pico. La lista de diez picos ignora lo que esté más de 45 dB por debajo del pico más fuerte, así que un tono puro da un solo pico.
+- L y R se analizan por separado y se combinan por potencia. Una señal presente en un solo canal se lee unos 3 dB más baja.
+- La frecuencia consultada se interpola entre bins; no es un pico.
+- Suavizado exponencial corto entre ventanas.
 
-La resolución real depende de la frecuencia de muestreo del proyecto. A 44,1 kHz, la ventana de 32768 muestras abarca aproximadamente 743 ms y el salto entre análisis es de unos 186 ms. Hay un compromiso inevitable entre resolución en frecuencia y respuesta temporal.
+### Nota fundamental
 
-## Interpretación y límites de precisión
+Se buscan los picos que destacan claramente sobre el suelo de ruido y se prueban como fundamentales los submúltiplos de los picos más fuertes. Gana el candidato con más armónicos presentes, y su frecuencia se refina con esos armónicos. Funciona bien con una nota estable y aislada (también si falta la fundamental); no es un detector polifónico, y con acordes, percusión o ruido puede fallar o decir que no hay nota. Con ruido blanco o silencio no devuelve ninguna nota. El informe indica cuántos armónicos se encontraron.
 
-El plugin informa el pico espectral más fuerte dentro de cada banda; no afirma que sea siempre la frecuencia fundamental de la nota o instrumento. La interpolación mejora la estimación de tonos estables, pero no elimina errores por ruido, transitorios, señales con varios parciales cercanos o baja relación señal/ruido. Los niveles dBFS son estimaciones de amplitud de pico y deben contrastarse con señales de referencia antes de usarse como medición calibrada.
+## Pruebas automáticas
 
-El analizador combina las potencias de L y R para una lectura general. No ofrece todavía resultados independientes por canal, medición RMS ni ponderación perceptual. La detección de nota fundamental usa una estimación espectral por suma armónica: es útil sobre todo con una nota estable y aislada, pero no equivale a un detector polifónico y puede confundirse con acordes, percusión, ruido o transitorios.
+`Tests/AnalyzerTests.cpp` comprueba, sin host ni tarjeta de sonido: precisión de frecuencia y nivel (44,1, 48 y 96 kHz), bandas y lóbulos laterales, lista de picos, consulta de frecuencia, nota fundamental (con ruido y silencio), historial, borrado, `prepareToPlay`, cronología con una posición de REAPER simulada (4/4, 3/4 y 6/8), estado guardado, textos con tildes del editor, atajos y bloqueo de edición del cuadro de resultados.
+
+```
+cmake -S . -B build -DCAMILO_BUILD_TESTS=ON
+cmake --build build --target CamiloAnalyzerTests
+./build/CamiloAnalyzerTests
+```
+
+GitHub Actions ejecuta estas pruebas en un trabajo aparte (`analysis-tests`) en Linux. No dependen de Windows ni de REAPER.
 
 ## Compilación
 
-Cada push a la rama `main` inicia una compilación Windows x64. GitHub Actions descarga la biblioteca oficial NVDA Controller Client, la incorpora al paquete VST3 y genera:
+Cada push a `main` inicia una compilación Windows x64. GitHub Actions descarga la biblioteca oficial NVDA Controller Client (versión indicada en `NVDA_CONTROLLER_VERSION`), muestra su SHA256 en el registro, la incorpora al paquete VST3 y genera `Camilo-Spectrum-Analyzer-Windows-x64.zip`. Para fijar la descarga, copia el SHA256 del registro en `NVDA_CONTROLLER_SHA256`. Si la descarga falla, cambia `NVDA_CONTROLLER_VERSION` por una versión publicada de NVDA.
 
-`Camilo-Spectrum-Analyzer-Windows-x64.zip`
-
-Instalación: extrae el ZIP y copia la carpeta `Camilo Spectrum Analyzer.vst3` a:
-
-`C:\Program Files\Common Files\VST3`
-
-Después vuelve a escanear los plugins en REAPER. La DLL de NVDA se incluye dentro de la carpeta binaria del VST3; no requiere una instalación separada.
+Instalación: extrae el ZIP y copia la carpeta `Camilo Spectrum Analyzer.vst3` a `C:\Program Files\Common Files\VST3`. Después vuelve a escanear los plugins en REAPER.
 
 ## Licencias
 
-El proyecto utiliza JUCE 8.0.6, distribuido bajo AGPLv3 o licencia comercial. La biblioteca NVDA Controller Client se distribuye bajo LGPL 2.1. El paquete conserva el aviso de licencia de esa biblioteca cuando está presente en el archivo oficial. Revisa las condiciones de ambas licencias antes de redistribuir el plugin.
+El proyecto utiliza JUCE 8.0.6, distribuido bajo AGPLv3 o licencia comercial. La biblioteca NVDA Controller Client se distribuye bajo LGPL 2.1. Revisa las condiciones de ambas licencias antes de redistribuir el plugin.
 
-## Validación pendiente
+## Validación pendiente (requiere Windows, REAPER y NVDA)
 
-1. Confirmar la lectura directa de NVDA dentro de REAPER.
-2. Comprobar que F1–F12 y las teclas 1–0 llegan al plugin con la ventana enfocada y que el host no intercepta esas teclas.
-3. Verificar con tonos de prueba la consulta de frecuencia personalizada y su interpolación.
-4. Contrastar frecuencia y nivel con tonos de prueba conocidos en varias frecuencias de muestreo.
-5. Validar promedio y peak-hold del historial frente a señales de prueba conocidas.
-6. Medir el comportamiento con ruido, transitorios y señales estéreo fuera de fase.
+1. Confirmar la lectura directa de NVDA dentro de REAPER, incluida la pausa de 150 ms tras mostrar el resultado.
+2. Comprobar que los atajos `Ctrl+Alt+…` llegan al plugin con la ventana enfocada (y, si no, que la opción de teclado de REAPER lo resuelve).
+3. Comprobar que NVDA pronuncia correctamente las tildes y las eñes de los títulos y descripciones.
+4. Contrastar el número de compás con la regla de REAPER en un proyecto con cambios de compás o desfase de inicio.
+5. Probar con música real: acordes, percusión, ruido y señales estéreo fuera de fase.

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(CamiloSpectrumAnalyzer VERSION 0.1.0 LANGUAGES CXX)
+project(CamiloSpectrumAnalyzer VERSION 0.2.0 LANGUAGES C CXX)
 
 include(FetchContent)
 FetchContent_Declare(
@@ -16,6 +16,7 @@ juce_add_plugin(CamiloSpectrumAnalyzer
     PLUGIN_MANUFACTURER_CODE Cami
     PLUGIN_CODE CsAn
     FORMATS VST3
+    VST3_CATEGORIES Fx Analyzer
     PRODUCT_NAME "Camilo Spectrum Analyzer"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
@@ -30,6 +31,7 @@ juce_generate_juce_header(CamiloSpectrumAnalyzer)
 target_sources(CamiloSpectrumAnalyzer PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
+    Source/SpectrumAnalysis.cpp
 )
 
 target_compile_features(CamiloSpectrumAnalyzer PUBLIC cxx_std_17)
@@ -52,3 +54,28 @@ target_link_libraries(CamiloSpectrumAnalyzer PRIVATE
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags
 )
+
+# Optional unit tests for the analysis code (no host or audio device needed):
+#   cmake -S . -B build -DCAMILO_BUILD_TESTS=ON
+#   cmake --build build --target CamiloAnalyzerTests
+option(CAMILO_BUILD_TESTS "Build the analysis unit tests" OFF)
+if (CAMILO_BUILD_TESTS)
+    # Plain executable that reuses the plugin's compiled code and JuceHeader.h.
+    add_executable(CamiloAnalyzerTests Tests/AnalyzerTests.cpp)
+    target_compile_features(CamiloAnalyzerTests PUBLIC cxx_std_17)
+    target_compile_definitions(CamiloAnalyzerTests PRIVATE
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+    )
+    if (MSVC)
+        target_compile_options(CamiloAnalyzerTests PRIVATE /utf-8)
+    endif()
+    target_include_directories(CamiloAnalyzerTests PRIVATE
+        "${CMAKE_CURRENT_BINARY_DIR}/CamiloSpectrumAnalyzer_artefacts/JuceLibraryCode")
+    target_link_libraries(CamiloAnalyzerTests PRIVATE
+        CamiloSpectrumAnalyzer
+        juce::juce_audio_utils
+        juce::juce_dsp
+        juce::juce_recommended_config_flags
+    )
+endif()
