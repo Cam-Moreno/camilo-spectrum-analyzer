@@ -471,7 +471,12 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     addAndMakeVisible(timelineReadButton);
 
     result.setMultiLine(true);
-    // Keep the native text-navigation caret active for screen readers.\n    // User text insertion is blocked by rejectResultEditing instead of\n    // JUCE's read-only mode, whose Windows accessibility bridge can expose\n    // multiline content as a non-navigable text range in some screen readers.\n    result.setReadOnly(false);\n    result.setInputFilter(&rejectResultEditing, false);
+    // Keep the native text-navigation caret active for screen readers.
+    // User text insertion is blocked by rejectResultEditing instead of
+    // JUCE's read-only mode, whose Windows accessibility bridge can expose
+    // multiline content as a non-navigable text range in some screen readers.
+    result.setReadOnly(false);
+    result.setInputFilter(&rejectResultEditing, false);
     result.setScrollbarsShown(true);
     result.setCaretVisible(true);
     result.setWantsKeyboardFocus(true);
