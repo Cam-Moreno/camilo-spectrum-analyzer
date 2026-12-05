@@ -5,96 +5,10 @@
 #include <functional>
 #include <vector>
 
-#if JUCE_WINDOWS
- #ifndef NOMINMAX
-  #define NOMINMAX
- #endif
- #include <windows.h>
-#endif
-
 namespace
 {
 using analysis::SpectralPeak;
 using Processor = CamiloSpectrumAnalyzerAudioProcessor;
-
-#if JUCE_WINDOWS
-void nvdaModuleAnchor() {}
-
-class NvdaSpeaker
-{
-public:
-    // The library handle is intentionally never released: this object is a
-    // function-local static destroyed while the plugin DLL is being unloaded
-    // (under the loader lock), where FreeLibrary must not be called. Windows
-    // unloads the small NVDA client DLL when the host process exits.
-    ~NvdaSpeaker() = default;
-
-    bool speak(const juce::String& message)
-    {
-        if (!load())
-            return false;
-
-        if (testIfRunning() != 0)
-            return false;
-
-        return speakText(message.toWideCharPointer()) == 0;
-    }
-
-private:
-    using TestIfRunningFunction = long (__cdecl*)();
-    using SpeakTextFunction = long (__cdecl*)(const wchar_t*);
-
-    bool load()
-    {
-        if (library != nullptr)
-            return testIfRunning != nullptr && speakText != nullptr;
-
-        HMODULE pluginModule = nullptr;
-        const auto address = reinterpret_cast<LPCWSTR>(&nvdaModuleAnchor);
-        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
-                                | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                address, &pluginModule))
-            return false;
-
-        std::array<wchar_t, 32768> modulePath {};
-        const auto length = GetModuleFileNameW(pluginModule, modulePath.data(),
-                                               static_cast<DWORD>(modulePath.size()));
-        if (length == 0 || length >= modulePath.size())
-            return false;
-
-        const juce::File pluginBinary(juce::String(modulePath.data()));
-        const auto dllFile = pluginBinary.getSiblingFile("nvdaControllerClient.dll");
-        library = LoadLibraryW(dllFile.getFullPathName().toWideCharPointer());
-
-        if (library == nullptr)
-            return false;
-
-        testIfRunning = reinterpret_cast<TestIfRunningFunction>(
-            GetProcAddress(library, "nvdaController_testIfRunning"));
-        speakText = reinterpret_cast<SpeakTextFunction>(
-            GetProcAddress(library, "nvdaController_speakText"));
-
-        if (testIfRunning == nullptr || speakText == nullptr)
-        {
-            FreeLibrary(library);
-            library = nullptr;
-            return false;
-        }
-
-        return true;
-    }
-
-    HMODULE library = nullptr;
-    TestIfRunningFunction testIfRunning = nullptr;
-    SpeakTextFunction speakText = nullptr;
-};
-
-NvdaSpeaker& getNvdaSpeaker()
-{
-    static NvdaSpeaker speaker;
-    return speaker;
-}
-#endif
 
 double estimateHistoryDurationSeconds(std::uint64_t frames, double sampleRate)
 {
@@ -208,12 +122,12 @@ void ResultTextEditor::performPopupMenuAction(int menuItemID)
 
 //==============================================================================
 CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessorEditor(
-    CamiloSpectrumAnalyzerAudioProcessor& owner)
+    CamiloSpectrumAnalyzerAudioProcessor& owner, std::unique_ptr<SpeechBackend> speechBackend)
     : AudioProcessorEditor(&owner), audioProcessor(owner)
 {
     setResizable(true, true);
-    setResizeLimits(640, 780, 1400, 1400);
-    setSize(760, 820);
+    setResizeLimits(640, 804, 1400, 1400);
+    setSize(760, 844);
     setWantsKeyboardFocus(true);
     addKeyListener(this);
 
@@ -222,6 +136,13 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     heading.setTitle("Nombre del complemento");
     heading.setDescription("Analizador de espectro con lectura directa mediante NVDA."_u);
     addAndMakeVisible(heading);
+
+    statusLabel.setText("NVDA: pendiente de la primera lectura."_u, juce::dontSendNotification);
+    statusLabel.setFont(juce::Font(juce::FontOptions(14.0f)));
+    statusLabel.setColour(juce::Label::textColourId, juce::Colour(0xffb8c7d8));
+    statusLabel.setTitle("Estado de NVDA"_u);
+    statusLabel.setDescription("Indica si la última lectura llegó a NVDA. Si no llega, el motivo aparece aquí y las lecturas solo se muestran en el cuadro de resultados."_u);
+    addAndMakeVisible(statusLabel);
 
     for (auto* group : { &liveGroup, &tuningGroup, &historyGroup, &outputGroup })
     {
@@ -344,6 +265,9 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
                    juce::dontSendNotification);
     result.setFont(juce::Font(juce::FontOptions(15.0f)));
     addAndMakeVisible(result);
+
+    speech = std::make_unique<SpeechService>(std::move(speechBackend),
+                                             [this](SpeechBackend::Result outcome) { onSpeechResult(outcome); });
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::paint(juce::Graphics& g)
@@ -357,6 +281,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::resized()
 {
     auto area = getLocalBounds().reduced(18);
     heading.setBounds(area.removeFromTop(42));
+    statusLabel.setBounds(area.removeFromTop(24));
     area.removeFromTop(8);
 
     const int gap = 10;
@@ -430,6 +355,11 @@ juce::String CamiloSpectrumAnalyzerAudioProcessorEditor::makeAnalysisText() cons
          << "Una señal presente en un solo canal se lee unos 3 decibelios más baja. "_u
          << "Los picos dominantes no equivalen necesariamente a la frecuencia fundamental. "_u
          << "La precisión depende del contenido, ruido, transitorios y frecuencia de muestreo."_u;
+
+    if (const auto replaced = audioProcessor.getSanitisedSampleCount(); replaced > 0)
+        text << "\n\nAVISO: desde que se cargó el plugin se sustituyeron "_u
+             << juce::String(static_cast<juce::int64>(replaced))
+             << " muestras no válidas (NaN, infinito o valores absurdos) en la entrada. Revisa los plugins anteriores en la cadena."_u;
     return text;
 }
 
@@ -441,27 +371,43 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::displayResult(const juce::Strin
         result.grabKeyboardFocus();
 }
 
-void CamiloSpectrumAnalyzerAudioProcessorEditor::speak(const juce::String& message)
-{
-#if JUCE_WINDOWS
-    if (!getNvdaSpeaker().speak(message))
-        juce::Logger::writeToLog("No se pudo comunicar con NVDA. Comprueba que NVDA esté abierto y que nvdaControllerClient.dll esté junto al plugin."_u);
-#else
-    juce::ignoreUnused(message);
-    juce::Logger::writeToLog("La lectura directa de NVDA solo está disponible en Windows."_u);
-#endif
-}
-
 void CamiloSpectrumAnalyzerAudioProcessorEditor::announce(const juce::String& message)
 {
-    displayResult(message);
+    // When the last reading did not reach NVDA, say so inside the results box
+    // too: NVDA reads that box natively when it receives focus.
+    auto shown = message;
+    if (speechResultKnown && lastSpeechResult != SpeechBackend::Result::ok)
+        shown = "AVISO: "_u + SpeechBackend::describe(lastSpeechResult) + "\n\n" + message;
+
+    displayResult(shown);
 
     juce::Component::SafePointer<CamiloSpectrumAnalyzerAudioProcessorEditor> safeThis(this);
     juce::Timer::callAfterDelay(150, [safeThis, message]
     {
         if (auto* editor = safeThis.getComponent())
-            editor->speak(message);
+            if (editor->speech != nullptr)
+                editor->speech->say(message);
     });
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::onSpeechResult(SpeechBackend::Result outcome)
+{
+    speechResultKnown = true;
+    lastSpeechResult = outcome;
+    statusLabel.setText(SpeechBackend::describe(outcome), juce::dontSendNotification);
+}
+
+juce::String CamiloSpectrumAnalyzerAudioProcessorEditor::liveReadingNotice() const
+{
+    if (audioProcessor.getBlockCount() == 0)
+        return "AVISO: el plugin todavía no ha recibido audio. Reproduce algo en REAPER.\n\n"_u;
+
+    const auto silentSeconds = audioProcessor.getSecondsSinceLastBlock();
+    if (silentSeconds > 1.0)
+        return "AVISO: no llega audio al plugin desde hace "_u + juce::String(silentSeconds, 1)
+             + " segundos (transporte detenido, pista silenciada o plugin en bypass). Las lecturas corresponden al último audio recibido.\n\n"_u;
+
+    return {};
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::refreshAnalysis()
@@ -481,12 +427,12 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readSelectedBand()
     const auto peak = analysis::findBandPeak(spectrum.data(), sampleRate,
                                              Processor::frequencyBandEdges[band],
                                              bandHighEdge(band, sampleRate));
-    announce(makeBandReport(frequencyBandNames[band], peak));
+    announce(liveReadingNotice() + makeBandReport(frequencyBandNames[band], peak));
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::readFullReport()
 {
-    announce(makeAnalysisText());
+    announce(liveReadingNotice() + makeAnalysisText());
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::readCustomFrequency()
@@ -509,7 +455,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readCustomFrequency()
         message = describeFrequencyLevel(snapshotSpectrum(audioProcessor, 0), sampleRate, requestedFrequency);
     }
 
-    announce(message);
+    announce(liveReadingNotice() + message);
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::startHistoryCapture()
@@ -691,7 +637,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readFundamentalNote()
                 << " de " << fundamental.harmonicsExpected << "\n\n"
                 << "La detección se basa en la estructura armónica y puede fallar con acordes, percusión, ruido o varias fuentes simultáneas."_u;
     }
-    announce(message);
+    announce(liveReadingNotice() + message);
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::readTopPeaksList()
@@ -712,7 +658,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readTopPeaksList()
         message << "No se detectaron picos por encima del umbral de análisis."_u;
     else if (available < static_cast<int>(peaks.size()))
         message << "Se encontraron " << available << " picos diferenciados."_u;
-    announce(message);
+    announce(liveReadingNotice() + message);
 }
 
 bool CamiloSpectrumAnalyzerAudioProcessorEditor::keyPressed(const juce::KeyPress& key,

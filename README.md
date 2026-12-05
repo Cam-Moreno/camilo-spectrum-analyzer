@@ -6,7 +6,11 @@ Analizador de espectro VST3 para Windows y REAPER, desarrollado con JUCE y compi
 
 ### Lectura directa con NVDA
 
-El paquete incluye la biblioteca oficial NVDA Controller Client de NV Access. El plugin carga la DLL desde su propia carpeta VST3 y usa la API `nvdaController_testIfRunning` y `nvdaController_speakText` para enviar las lecturas directamente a NVDA. No depende de que NVDA pueda inspeccionar los controles gráficos del plugin. Cada lectura se muestra primero en el cuadro de resultados y se envía a NVDA unos 150 ms después, para que el anuncio del cambio de foco no la interrumpa.
+El paquete incluye la biblioteca oficial NVDA Controller Client de NV Access. El plugin carga la DLL desde su propia carpeta VST3 y usa la API `nvdaController_testIfRunning`, `nvdaController_cancelSpeech` y `nvdaController_speakText` para enviar las lecturas directamente a NVDA. No depende de que NVDA pueda inspeccionar los controles gráficos del plugin.
+
+- Cada lectura se muestra primero en el cuadro de resultados y se envía a NVDA unos 150 ms después, para que el anuncio del cambio de foco no la interrumpa.
+- Las lecturas se envían desde un hilo propio, así que un NVDA lento o colgado no puede congelar la interfaz de REAPER. Si llegan varias lecturas seguidas, solo se dice la última, y antes de cada una se interrumpe lo que NVDA siga diciendo. Al cerrar la ventana, el plugin espera como máximo 1,5 s a ese hilo; si NVDA sigue colgado, lo deja terminar solo sin bloquear a REAPER.
+- Una etiqueta de estado ("Estado de NVDA") indica si la última lectura llegó, y si no, por qué: NVDA cerrado, DLL ausente o lectura rechazada. En esos casos el aviso aparece también al principio del cuadro de resultados, que NVDA lee de forma nativa al recibir el foco.
 
 Comandos cuando la ventana del plugin tiene el foco (usa el Alt izquierdo: en Windows, la tecla Alt derecha se interpreta como AltGr y no cuenta como Ctrl+Alt):
 
@@ -58,9 +62,26 @@ Mientras la captura está activa, el hilo de audio acumula cada ventana espectra
 
 Se buscan los picos que destacan claramente sobre el suelo de ruido y se prueban como fundamentales los submúltiplos de los picos más fuertes. Gana el candidato con más armónicos presentes, y su frecuencia se refina con esos armónicos. Funciona bien con una nota estable y aislada (también si falta la fundamental); no es un detector polifónico, y con acordes, percusión o ruido puede fallar o decir que no hay nota. Con ruido blanco o silencio no devuelve ninguna nota. El informe indica cuántos armónicos se encontraron.
 
+## Fiabilidad y rendimiento
+
+- **Entrada inválida.** Las muestras NaN, infinitas o fuera de ±10 000 se sustituyen (a cero o al límite) solo en la copia que se analiza; el audio que atraviesa el plugin no se modifica nunca. El informe completo indica cuántas se sustituyeron, para localizar el plugin anterior que las produce.
+- **Audio ausente.** Las lecturas en vivo avisan si el plugin aún no ha recibido audio o si lleva más de 1 s sin recibirlo (transporte parado, pista silenciada o bypass), porque entonces las cifras son las del último audio recibido.
+- **Datos del host.** PPQ, tempo, compás y contador de compases se validan antes de usarse (NaN, infinitos, ceros, valores enormes); un host que envíe datos absurdos no puede provocar divisiones por cero ni conversiones fuera de rango.
+- **Cronología sin lecturas rotas.** La lectura de la cronología desde la interfaz usa un seqlock con las barreras de memoria necesarias también en procesadores de orden débil.
+- **Coste.** Cada ventana (cada 8192 muestras) hace una sola FFT compleja para los dos canales, y el historial se acumula sin bucles de comparación atómica. Medido en una compilación optimizada (`RelWithDebInfo`) en un contenedor de un solo núcleo: carga media de CPU de aproximadamente el 0,3 %, y un pico de unos 0,65 ms en el bloque que contiene una ventana (antes de estas mejoras, unos 1,4 ms). Eso equivale a un 5,5 % del tiempo disponible con búferes de 512 muestras y a cerca del 45 % con búferes de 64 muestras a 44,1 kHz. Son cifras de una máquina concreta: ejecuta `CamiloAnalyzerTests` compilado en `RelWithDebInfo` en tu equipo para ver las tuyas. Con búferes de 64 muestras y otros plugins pesados puede convenir mover el análisis a un hilo aparte; con 128 o más, no debería hacer falta.
+- Con menos de unos 4 s de audio a 8 kHz (32768 muestras) todavía no hay ninguna lectura: es la ventana de la FFT.
+
 ## Pruebas automáticas
 
-`Tests/AnalyzerTests.cpp` comprueba, sin host ni tarjeta de sonido: precisión de frecuencia y nivel (44,1, 48 y 96 kHz), bandas y lóbulos laterales, lista de picos, consulta de frecuencia, nota fundamental (con ruido y silencio), historial, borrado, `prepareToPlay`, cronología con una posición de REAPER simulada (4/4, 3/4 y 6/8), estado guardado, textos con tildes del editor, atajos y bloqueo de edición del cuadro de resultados.
+`Tests/AnalyzerTests.cpp` comprueba, sin host ni tarjeta de sonido:
+
+- precisión de frecuencia y nivel (44,1, 48 y 96 kHz), canales izquierdo, derecho, mono y en oposición de fase, bandas y lóbulos laterales, lista de picos, consulta de frecuencia y nota fundamental (también con ruido y silencio);
+- historial, borrado, `prepareToPlay`, estado guardado y cronología con una posición de REAPER simulada (4/4, 3/4 y 6/8);
+- robustez: tamaños de bloque de 1 a 65 536 muestras (con el mismo resultado en todos), frecuencias de muestreo de 8 a 384 kHz, mono, NaN, infinitos, desnormales, silencio, saturación y catorce tipos de datos absurdos del host;
+- aviso de audio ausente y servicio de voz (la última lectura gana, errores visibles, backend colgado);
+- concurrencia: el hilo de audio y la interfaz trabajando a la vez durante 90 s de audio simulado;
+- textos con tildes del editor, atajos y bloqueo de edición del cuadro de resultados;
+- coste de procesamiento (se exige solo en compilaciones optimizadas).
 
 ```
 cmake -S . -B build -DCAMILO_BUILD_TESTS=ON
@@ -68,7 +89,17 @@ cmake --build build --target CamiloAnalyzerTests
 ./build/CamiloAnalyzerTests
 ```
 
-GitHub Actions ejecuta estas pruebas en un trabajo aparte (`analysis-tests`) en Linux. No dependen de Windows ni de REAPER.
+Con sanitizers (GCC o Clang; solo se instrumenta el código del proyecto, porque instrumentar los ficheros enormes de JUCE necesita varios GB de memoria):
+
+```
+cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS=-O1 -DCAMILO_BUILD_TESTS=ON -DCAMILO_SANITIZE=address,undefined,float-cast-overflow
+cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS=-O1 -DCAMILO_BUILD_TESTS=ON -DCAMILO_SANITIZE=thread
+TSAN_OPTIONS=suppressions=Tests/tsan.supp ./build-tsan/CamiloAnalyzerTests
+```
+
+`Tests/tsan.supp` suprime únicamente un fallo interno de `juce::Thread` en JUCE 8.0.6 (marca el hilo como terminado antes de soltar su propio mutex); el proyecto no usa `juce::Thread`.
+
+GitHub Actions ejecuta estas pruebas en un trabajo aparte (`analysis-tests`) en Linux, normales y con AddressSanitizer + UBSan, ThreadSanitizer y una pasada optimizada de tiempos (esta última es informativa). No dependen de Windows ni de REAPER.
 
 ## Compilación
 
@@ -87,3 +118,5 @@ El proyecto utiliza JUCE 8.0.6, distribuido bajo AGPLv3 o licencia comercial. La
 3. Comprobar que NVDA pronuncia correctamente las tildes y las eñes de los títulos y descripciones.
 4. Contrastar el número de compás con la regla de REAPER en un proyecto con cambios de compás o desfase de inicio.
 5. Probar con música real: acordes, percusión, ruido y señales estéreo fuera de fase.
+6. Comprobar que no hay cortes de audio con tu tamaño de búfer habitual, sobre todo con 64 muestras.
+7. Comprobar que, con NVDA cerrado, la etiqueta de estado y el aviso del cuadro de resultados aparecen, y que REAPER no se bloquea.

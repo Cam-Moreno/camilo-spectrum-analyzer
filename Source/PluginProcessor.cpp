@@ -2,6 +2,7 @@
 #include "PluginEditor.h"
 #include <cmath>
 #include <algorithm>
+#include <limits>
 
 CamiloSpectrumAnalyzerAudioProcessor::CamiloSpectrumAnalyzerAudioProcessor()
     : AudioProcessor(BusesProperties()
@@ -23,7 +24,6 @@ void CamiloSpectrumAnalyzerAudioProcessor::prepareToPlay(double sampleRate, int)
     leftFifo.fill(0.0f);
     rightFifo.fill(0.0f);
     fftData.fill(0.0f);
-    leftSpectrum.fill(0.0f);
     averagedSpectrum.fill(0.0f);
     for (auto& value : magnitudes)
         value.store(0.0f, std::memory_order_relaxed);
@@ -85,7 +85,10 @@ void CamiloSpectrumAnalyzerAudioProcessor::storeTimelinePoint(const TimelinePoin
     auto stamp = slot.stamp.load(std::memory_order_relaxed);
     if ((stamp & 1u) != 0u)
         ++stamp;
-    slot.stamp.store(stamp + 1u, std::memory_order_release);
+    // Seqlock writer: mark the slot as being written, and make sure that mark is
+    // visible before any of the data stores below (needed on weakly ordered CPUs).
+    slot.stamp.store(stamp + 1u, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
     slot.bar.store(point.bar, std::memory_order_relaxed);
     slot.beat.store(point.beat, std::memory_order_relaxed);
     slot.percent.store(point.percent, std::memory_order_relaxed);
@@ -135,8 +138,41 @@ bool CamiloSpectrumAnalyzerAudioProcessor::getTimelinePoint(
         destination.frequencies[band] = slot.frequencies[band].load(std::memory_order_relaxed);
         destination.magnitudes[band] = slot.magnitudes[band].load(std::memory_order_relaxed);
     }
-    const auto after = slot.stamp.load(std::memory_order_acquire);
+    // Seqlock reader: the data loads must complete before the stamp is read again.
+    std::atomic_thread_fence(std::memory_order_acquire);
+    const auto after = slot.stamp.load(std::memory_order_relaxed);
     return before == after && (after & 1u) == 0u;
+}
+
+namespace
+{
+// Input beyond this (about +80 dBFS) is certainly not audio; clamping keeps the
+// FFT and the squared magnitudes far from float overflow.
+constexpr float maximumInputMagnitude = 1.0e4f;
+
+inline float sanitiseSample(float value, std::uint64_t& replaced) noexcept
+{
+    if (std::abs(value) <= maximumInputMagnitude)
+        return value;
+
+    ++replaced;
+    return std::isfinite(value) ? std::copysign(maximumInputMagnitude, value) : 0.0f;
+}
+
+inline int clampToInt(double value) noexcept
+{
+    return static_cast<int>(juce::jlimit(-1.0e9, 1.0e9, value));
+}
+}
+
+double CamiloSpectrumAnalyzerAudioProcessor::getSecondsSinceLastBlock() const noexcept
+{
+    if (blockCount.load(std::memory_order_relaxed) == 0)
+        return std::numeric_limits<double>::infinity();
+
+    const auto elapsed = juce::Time::getMillisecondCounterHiRes()
+                       - lastBlockMilliseconds.load(std::memory_order_relaxed);
+    return juce::jmax(0.0, elapsed * 0.001);
 }
 
 void CamiloSpectrumAnalyzerAudioProcessor::setTimelineResolutionPercent(int percent) noexcept
@@ -151,25 +187,32 @@ void CamiloSpectrumAnalyzerAudioProcessor::analyseFrame(double ppqPosition, int 
                                                           int denominator, double bpm,
                                                           bool musicalPositionValid) noexcept
 {
-    // Analyse left and right independently. Averaging their power avoids phase
-    // cancellation that can occur when stereo channels are simply summed.
-    std::fill(fftData.begin(), fftData.end(), 0.0f);
+    // Left and right are analysed independently and their power is averaged, which
+    // avoids the phase cancellation of simply summing the channels. One complex FFT
+    // does both: z = w*L + j*w*R, and the two spectra are separated afterwards.
     std::copy(leftFifo.begin(), leftFifo.end(), fftData.begin());
     window.multiplyWithWindowingTable(fftData.data(), fftSize);
-    fft.performFrequencyOnlyForwardTransform(fftData.data());
-    std::copy_n(fftData.begin(), spectrumBins, leftSpectrum.begin());
-
-    std::fill(fftData.begin(), fftData.end(), 0.0f);
-    std::copy(rightFifo.begin(), rightFifo.end(), fftData.begin());
-    window.multiplyWithWindowingTable(fftData.data(), fftSize);
-    fft.performFrequencyOnlyForwardTransform(fftData.data());
+    std::copy(rightFifo.begin(), rightFifo.end(), fftData.begin() + fftSize);
+    window.multiplyWithWindowingTable(fftData.data() + fftSize, fftSize);
+    for (int n = 0; n < fftSize; ++n)
+        packedInput[static_cast<size_t>(n)] = { fftData[static_cast<size_t>(n)],
+                                                fftData[static_cast<size_t>(fftSize + n)] };
+    fft.perform(packedInput.data(), packedOutput.data(), false);
 
     constexpr float smoothing = 0.35f;
     for (int bin = 0; bin < spectrumBins; ++bin)
     {
-        const auto left = leftSpectrum[static_cast<size_t>(bin)];
-        const auto right = fftData[static_cast<size_t>(bin)];
-        const auto powerMean = std::sqrt(0.5f * (left * left + right * right));
+        const auto a = packedOutput[static_cast<size_t>(bin)];
+        const auto b = packedOutput[static_cast<size_t>((fftSize - bin) % fftSize)];
+        // X_left = (a + conj(b)) / 2 ; X_right = (a - conj(b)) / (2j)
+        const auto leftReal = 0.5f * (a.real() + b.real());
+        const auto leftImag = 0.5f * (a.imag() - b.imag());
+        const auto rightReal = 0.5f * (a.imag() + b.imag());
+        const auto rightImag = 0.5f * (b.real() - a.real());
+        auto powerMean = std::sqrt(0.5f * (leftReal * leftReal + leftImag * leftImag
+                                           + rightReal * rightReal + rightImag * rightImag));
+        if (!std::isfinite(powerMean))
+            powerMean = 0.0f;
 
         // Short exponential averaging stabilizes the peak readout without
         // adding a long moving-average window.
@@ -184,7 +227,7 @@ void CamiloSpectrumAnalyzerAudioProcessor::analyseFrame(double ppqPosition, int 
         const auto beatLength = 4.0 / static_cast<double>(denominator);
         const auto barLength = beatLength * static_cast<double>(numerator);
         const auto relativePpq = ppqPosition - barStartPpq;
-        const auto barsFromStart = static_cast<int>(std::floor(relativePpq / barLength));
+        const auto barsFromStart = clampToInt(std::floor(relativePpq / barLength));
         const auto actualBar = juce::jmax(1, barNumber + barsFromStart);
         const auto withinBar = relativePpq - static_cast<double>(barsFromStart) * barLength;
         const auto beatOffset = juce::jlimit(0, numerator - 1,
@@ -244,7 +287,10 @@ void CamiloSpectrumAnalyzerAudioProcessor::analyseFrame(double ppqPosition, int 
     }
 
     // Capture one smoothed spectrum frame without blocking the audio thread.
-    // Atomic accumulation allows the UI thread to read the history safely.
+    // The audio thread is the only writer of these accumulators, so plain
+    // load/store pairs are enough (no compare-and-swap loops). A clear requested
+    // by the UI thread in the middle of this loop is repeated by the audio thread
+    // at the start of the next block (historyClearPending), so no stale value survives.
     if (historyRecording.load(std::memory_order_relaxed))
     {
         for (int bin = 0; bin < spectrumBins; ++bin)
@@ -252,18 +298,10 @@ void CamiloSpectrumAnalyzerAudioProcessor::analyseFrame(double ppqPosition, int 
             const auto index = static_cast<size_t>(bin);
             const auto value = averagedSpectrum[index];
 
-            auto sum = historySums[index].load(std::memory_order_relaxed);
-            while (!historySums[index].compare_exchange_weak(
-                sum, sum + value, std::memory_order_relaxed))
-            {
-            }
-
-            auto maximum = historyMaximums[index].load(std::memory_order_relaxed);
-            while (value > maximum
-                   && !historyMaximums[index].compare_exchange_weak(
-                       maximum, value, std::memory_order_relaxed))
-            {
-            }
+            historySums[index].store(historySums[index].load(std::memory_order_relaxed) + value,
+                                     std::memory_order_relaxed);
+            if (value > historyMaximums[index].load(std::memory_order_relaxed))
+                historyMaximums[index].store(value, std::memory_order_relaxed);
         }
         historyFrameCount.fetch_add(1, std::memory_order_relaxed);
     }
@@ -273,6 +311,8 @@ void CamiloSpectrumAnalyzerAudioProcessor::processBlock(juce::AudioBuffer<float>
                                                           juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
+    blockCount.fetch_add(1, std::memory_order_relaxed);
+    lastBlockMilliseconds.store(juce::Time::getMillisecondCounterHiRes(), std::memory_order_relaxed);
     if (historyClearPending.exchange(false, std::memory_order_acquire))
         resetHistoryData();
     const auto inputChannels = getTotalNumInputChannels();
@@ -281,8 +321,9 @@ void CamiloSpectrumAnalyzerAudioProcessor::processBlock(juce::AudioBuffer<float>
     for (int channel = inputChannels; channel < outputChannels; ++channel)
         buffer.clear(channel, 0, buffer.getNumSamples());
 
-    const auto* left = inputChannels > 0 ? buffer.getReadPointer(0) : nullptr;
-    const auto* right = inputChannels > 1 ? buffer.getReadPointer(1) : left;
+    const auto availableChannels = juce::jmin(inputChannels, buffer.getNumChannels());
+    const auto* left = availableChannels > 0 ? buffer.getReadPointer(0) : nullptr;
+    const auto* right = availableChannels > 1 ? buffer.getReadPointer(1) : left;
 
     bool musicalPositionValid = false;
     double blockPpq = 0.0, barStartPpq = 0.0, bpm = 0.0;
@@ -291,38 +332,46 @@ void CamiloSpectrumAnalyzerAudioProcessor::processBlock(juce::AudioBuffer<float>
     {
         if (const auto position = host->getPosition())
         {
+            // Hosts are trusted to send sane values, but a NaN, an infinity or a
+            // zero time signature must never reach integer casts or divisions.
             if (const auto ppq = position->getPpqPosition())
             {
-                blockPpq = *ppq;
-                musicalPositionValid = true;
+                if (std::isfinite(*ppq) && std::abs(*ppq) < 1.0e9)
+                {
+                    blockPpq = *ppq;
+                    musicalPositionValid = true;
+                }
             }
             if (const auto tempo = position->getBpm())
-                bpm = *tempo;
+                bpm = std::isfinite(*tempo) && *tempo > 0.0 && *tempo < 1.0e5 ? *tempo : 0.0;
             if (const auto signature = position->getTimeSignature())
             {
-                numerator = signature->numerator;
-                denominator = signature->denominator;
+                numerator = juce::jlimit(1, 64, signature->numerator);
+                denominator = juce::jlimit(1, 64, signature->denominator);
             }
             const auto barCount = position->getBarCount();
-            if (barCount)
-                barNumber = *barCount + 1;
-            const auto barLength = static_cast<double>(numerator) * 4.0
-                                 / static_cast<double>(juce::jmax(1, denominator));
+            const auto barLength = static_cast<double>(numerator) * 4.0 / static_cast<double>(denominator);
             if (const auto barStart = position->getPpqPositionOfLastBarStart())
-                barStartPpq = *barStart;
+                barStartPpq = std::isfinite(*barStart) ? *barStart : std::floor(blockPpq / barLength) * barLength;
             else
                 barStartPpq = std::floor(blockPpq / barLength) * barLength;
-            if (!barCount)
-                barNumber = static_cast<int>(std::floor(blockPpq / barLength)) + 1;
+            if (barCount && *barCount >= 0 && *barCount < 1000000000)
+                barNumber = static_cast<int>(*barCount) + 1;
+            else
+                barNumber = clampToInt(std::floor(blockPpq / barLength)) + 1;
         }
     }
 
     int samplesProcessed = 0;
+    std::uint64_t replacedSamples = 0;
     const auto sampleRate = currentSampleRate.load(std::memory_order_relaxed);
     for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
     {
-        leftFifo[static_cast<size_t>(fifoIndex)] = left != nullptr ? left[sample] : 0.0f;
-        rightFifo[static_cast<size_t>(fifoIndex)] = right != nullptr ? right[sample] : 0.0f;
+        // The audio itself is never modified; only the copy used for analysis is cleaned.
+        leftFifo[static_cast<size_t>(fifoIndex)] = left != nullptr ? sanitiseSample(left[sample], replacedSamples) : 0.0f;
+        rightFifo[static_cast<size_t>(fifoIndex)] = right != nullptr
+            ? (right == left ? leftFifo[static_cast<size_t>(fifoIndex)] : sanitiseSample(right[sample], replacedSamples))
+            : 0.0f;
         ++fifoIndex;
         ++samplesProcessed;
 
@@ -341,6 +390,9 @@ void CamiloSpectrumAnalyzerAudioProcessor::processBlock(juce::AudioBuffer<float>
             fifoIndex = fftSize - hopSize;
         }
     }
+
+    if (replacedSamples > 0)
+        sanitisedSampleCount.fetch_add(replacedSamples, std::memory_order_relaxed);
 }
 
 bool CamiloSpectrumAnalyzerAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const

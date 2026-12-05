@@ -69,6 +69,13 @@ public:
     void clearHistory() noexcept;
     double getSampleRateForDisplay() const noexcept { return currentSampleRate.load(std::memory_order_relaxed); }
 
+    // Health information for the editor.
+    std::uint64_t getBlockCount() const noexcept { return blockCount.load(std::memory_order_relaxed); }
+    // Seconds since the last audio block reached the plugin (infinity if none yet).
+    double getSecondsSinceLastBlock() const noexcept;
+    // Input samples that were NaN, infinite or absurdly large and were replaced.
+    std::uint64_t getSanitisedSampleCount() const noexcept { return sanitisedSampleCount.load(std::memory_order_relaxed); }
+
     // Settings saved with the project.
     void setCustomFrequency(double hertz) noexcept { customFrequency.store(hertz, std::memory_order_relaxed); }
     double getCustomFrequency() const noexcept { return customFrequency.load(std::memory_order_relaxed); }
@@ -92,7 +99,9 @@ private:
     std::array<float, fftSize> leftFifo {};
     std::array<float, fftSize> rightFifo {};
     std::array<float, fftSize * 2> fftData {};
-    std::array<float, spectrumBins> leftSpectrum {};
+    // Both channels go through one complex FFT (left as the real part, right as the imaginary part).
+    std::array<juce::dsp::Complex<float>, fftSize> packedInput {};
+    std::array<juce::dsp::Complex<float>, fftSize> packedOutput {};
     std::array<float, spectrumBins> averagedSpectrum {};
     std::array<std::atomic<float>, spectrumBins> magnitudes {};
     std::array<std::atomic<float>, spectrumBins> historySums {};
@@ -104,6 +113,9 @@ private:
     std::atomic<double> currentSampleRate { 44100.0 };
     std::atomic<double> customFrequency { 1000.0 };
     std::atomic<int> middleCOctave { 4 };
+    std::atomic<std::uint64_t> blockCount { 0 };
+    std::atomic<double> lastBlockMilliseconds { 0.0 };
+    std::atomic<std::uint64_t> sanitisedSampleCount { 0 };
 
     struct AtomicTimelinePoint
     {

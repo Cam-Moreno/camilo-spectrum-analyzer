@@ -1,6 +1,20 @@
 cmake_minimum_required(VERSION 3.22)
 project(CamiloSpectrumAnalyzer VERSION 0.2.0 LANGUAGES C CXX)
 
+# Sanitizers for the unit tests (GCC/Clang only), for example:
+#   -DCAMILO_SANITIZE=address,undefined,float-cast-overflow   or   -DCAMILO_SANITIZE=thread
+# Only the project's own sources are instrumented: JUCE's very large translation
+# units need far more memory than a typical CI runner has when instrumented.
+set(CAMILO_SANITIZE "" CACHE STRING "Comma-separated -fsanitize= list for the tests")
+if (CAMILO_SANITIZE AND NOT MSVC)
+    set(CAMILO_SANITIZE_COMPILE_FLAGS "-fsanitize=${CAMILO_SANITIZE};-fno-omit-frame-pointer;-fno-sanitize-recover=all")
+    set_source_files_properties(
+        Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/SpectrumAnalysis.cpp
+        Source/SpeechService.cpp Tests/AnalyzerTests.cpp
+        PROPERTIES COMPILE_OPTIONS "${CAMILO_SANITIZE_COMPILE_FLAGS}")
+    add_link_options(-fsanitize=${CAMILO_SANITIZE})
+endif()
+
 include(FetchContent)
 FetchContent_Declare(
     JUCE
@@ -32,6 +46,7 @@ target_sources(CamiloSpectrumAnalyzer PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
     Source/SpectrumAnalysis.cpp
+    Source/SpeechService.cpp
 )
 
 target_compile_features(CamiloSpectrumAnalyzer PUBLIC cxx_std_17)
@@ -70,6 +85,8 @@ if (CAMILO_BUILD_TESTS)
     if (MSVC)
         target_compile_options(CamiloAnalyzerTests PRIVATE /utf-8)
     endif()
+    # The tests pump the message loop for a fixed time (MessageManager::runDispatchLoopUntil).
+    target_compile_definitions(CamiloSpectrumAnalyzer PUBLIC JUCE_MODAL_LOOPS_PERMITTED=1)
     target_include_directories(CamiloAnalyzerTests PRIVATE
         "${CMAKE_CURRENT_BINARY_DIR}/CamiloSpectrumAnalyzer_artefacts/JuceLibraryCode")
     target_link_libraries(CamiloAnalyzerTests PRIVATE

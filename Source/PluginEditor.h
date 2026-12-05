@@ -1,6 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
+#include "SpeechService.h"
 #include "Utf8.h"
 
 class RejectResultEditing final : public juce::TextEditor::InputFilter
@@ -40,7 +41,9 @@ class CamiloSpectrumAnalyzerAudioProcessorEditor final : public juce::AudioProce
                                                           private juce::KeyListener
 {
 public:
-    explicit CamiloSpectrumAnalyzerAudioProcessorEditor(CamiloSpectrumAnalyzerAudioProcessor&);
+    explicit CamiloSpectrumAnalyzerAudioProcessorEditor(
+        CamiloSpectrumAnalyzerAudioProcessor&,
+        std::unique_ptr<SpeechBackend> speechBackend = createPlatformSpeechBackend());
     ~CamiloSpectrumAnalyzerAudioProcessorEditor() override = default;
 
     void paint(juce::Graphics&) override;
@@ -51,10 +54,12 @@ public:
 private:
     void refreshAnalysis();
     void displayResult(const juce::String& text);
-    void speak(const juce::String& message);
     // Shows the text, then speaks it through NVDA a moment later so the focus
     // announcement caused by showing it does not cut the message off.
     void announce(const juce::String& message);
+    void onSpeechResult(SpeechBackend::Result result);
+    // Warning shown before live readings when no audio is arriving.
+    juce::String liveReadingNotice() const;
     void readSelectedBand();
     void readFullReport();
     void readTopPeaksList();
@@ -71,6 +76,7 @@ private:
 
     CamiloSpectrumAnalyzerAudioProcessor& audioProcessor;
     juce::Label heading;
+    juce::Label statusLabel;
     juce::GroupComponent liveGroup { "liveGroup", "Análisis en vivo"_u };
     juce::GroupComponent tuningGroup { "tuningGroup", "Frecuencia y afinación"_u };
     juce::GroupComponent historyGroup { "historyGroup", "Captura e historial"_u };
@@ -97,6 +103,9 @@ private:
     juce::ComboBox timelineResolution;
     juce::TextButton timelineReadButton { "Leer posición seleccionada"_u };
     int selectedTimelineIndex = -1;
+    bool speechResultKnown = false;
+    SpeechBackend::Result lastSpeechResult = SpeechBackend::Result::ok;
+    std::unique_ptr<SpeechService> speech; // declared last: stopped first on destruction
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CamiloSpectrumAnalyzerAudioProcessorEditor)
 };

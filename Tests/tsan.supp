@@ -1,0 +1,7 @@
+# ThreadSanitizer suppressions for the unit tests.
+# JUCE 8.0.6's juce::Thread marks itself as finished before releasing its own
+# internal mutex, so destroying a Thread (here the shared Timer thread, torn
+# down when the test program exits) is reported as a race inside JUCE itself.
+# Nothing in this project uses juce::Thread directly.
+race:juce::Timer::TimerThread
+race:juce::Thread::threadEntryPoint
