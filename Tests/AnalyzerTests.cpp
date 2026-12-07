@@ -4,6 +4,7 @@
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
 #include "../Source/SpectrumAnalysis.h"
+#include "../Source/DiagnosticLog.h"
 #include "../Source/Utf8.h"
 #include <cmath>
 #include <functional>
@@ -15,6 +16,7 @@
 #include <limits>
 #include <mutex>
 #include <random>
+#include <set>
 #include <thread>
 
 namespace
@@ -116,10 +118,15 @@ std::function<float(juce::int64, int)> harmonicTone(double f0, int firstHarmonic
 
 std::vector<float> liveSpectrum(const Processor& processor)
 {
-    std::vector<float> spectrum(Processor::spectrumBins);
-    for (int bin = 0; bin < Processor::spectrumBins; ++bin)
+    std::vector<float> spectrum(static_cast<size_t>(processor.getSpectrumBins()));
+    for (int bin = 0; bin < processor.getSpectrumBins(); ++bin)
         spectrum[static_cast<size_t>(bin)] = processor.getMagnitude(bin);
     return spectrum;
+}
+
+analysis::SpectrumView viewOf(const std::vector<float>& values, double sampleRate)
+{
+    return { values.data(), static_cast<int>(values.size()), sampleRate };
 }
 
 bool hasMojibake(const juce::String& text)
@@ -136,6 +143,20 @@ void collectComponents(juce::Component& parent, std::vector<juce::Component*>& o
     }
 }
 
+template <typename T>
+T* findByTitle(juce::Component& root, const juce::String& title)
+{
+    std::vector<juce::Component*> all;
+    collectComponents(root, all);
+    for (auto* component : all)
+        if (component->getTitle() == title)
+            if (auto* typed = dynamic_cast<T*>(component))
+                return typed;
+    return nullptr;
+}
+
+const juce::String resultTitle = "Cuadro de lectura de resultados";
+
 //==============================================================================
 void testLevelAndFrequencyAccuracy()
 {
@@ -143,14 +164,14 @@ void testLevelAndFrequencyAccuracy()
     double worstFrequencyBins = 0.0, worstLevelDb = 0.0;
     for (const double sampleRate : { 44100.0, 48000.0, 96000.0 })
     {
-        const auto binWidth = analysis::binWidthFor(sampleRate);
+        const auto binWidth = sampleRate / Processor::fftSizeFor(sampleRate);
         for (const double fraction : { 0.0, 0.25, 0.5, 0.75 })
         {
             const auto frequency = (std::floor(1000.0 / binWidth) + fraction) * binWidth;
             auto processor = makeProcessor(sampleRate);
             feed(*processor, sampleRate, 3.0, sine(frequency, 0.5, sampleRate));
             const auto spectrum = liveSpectrum(*processor);
-            const auto peak = analysis::findBandPeak(spectrum.data(), sampleRate, 500.0, 2000.0);
+            const auto peak = analysis::findBandPeak(viewOf(spectrum, sampleRate), 500.0, 2000.0);
             check(peak.valid, "pico válido a "_u + juce::String(frequency, 2));
             const auto frequencyErrorBins = std::abs(peak.frequency - frequency) / binWidth;
             const double levelErrorDb = std::abs(static_cast<double>(analysis::magnitudeToDb(peak.magnitude)) + 6.0206);
@@ -173,7 +194,7 @@ void testStereoChannels()
         auto processor = makeProcessor(sampleRate);
         feed(*processor, sampleRate, 3.0, generator);
         const auto spectrum = liveSpectrum(*processor);
-        const auto peak = analysis::findBandPeak(spectrum.data(), sampleRate, low, high);
+        const auto peak = analysis::findBandPeak(viewOf(spectrum, sampleRate), low, high);
         return peak.valid ? static_cast<double>(analysis::magnitudeToDb(peak.magnitude)) : -200.0;
     };
     const auto tone = [&](double f, int ch, int wanted, double polarity = 1.0)
@@ -195,8 +216,8 @@ void testStereoChannels()
         return static_cast<float>(0.5 * std::sin(2.0 * pi * f * static_cast<double>(n) / sampleRate));
     });
     const auto spectrum = liveSpectrum(*processor);
-    const auto low = analysis::findBandPeak(spectrum.data(), sampleRate, 250.0, 500.0);
-    const auto high = analysis::findBandPeak(spectrum.data(), sampleRate, 500.0, 2000.0);
+    const auto low = analysis::findBandPeak(viewOf(spectrum, sampleRate), 250.0, 500.0);
+    const auto high = analysis::findBandPeak(viewOf(spectrum, sampleRate), 500.0, 2000.0);
     check(low.valid && std::abs(low.frequency - 440.0) < 0.1 && std::abs(analysis::magnitudeToDb(low.magnitude) + 9.03) < 0.15, "tono de 440 Hz solo en la izquierda");
     check(high.valid && std::abs(high.frequency - 1500.0) < 0.1 && std::abs(analysis::magnitudeToDb(high.magnitude) + 9.03) < 0.15, "tono de 1500 Hz solo en la derecha");
 }
@@ -208,8 +229,8 @@ void testBandEdgesAndSidelobes()
     auto processor = makeProcessor(sampleRate);
     feed(*processor, sampleRate, 3.0, sine(61.0, 0.5, sampleRate)); // belongs to 60-250 Hz
     const auto spectrum = liveSpectrum(*processor);
-    const auto sub = analysis::findBandPeak(spectrum.data(), sampleRate, 20.0, 60.0);
-    const auto low = analysis::findBandPeak(spectrum.data(), sampleRate, 60.0, 250.0);
+    const auto sub = analysis::findBandPeak(viewOf(spectrum, sampleRate), 20.0, 60.0);
+    const auto low = analysis::findBandPeak(viewOf(spectrum, sampleRate), 60.0, 250.0);
     check(!sub.valid, "subgraves no informa la falda del tono de 61 Hz");
     check(low.valid && std::abs(low.frequency - 61.0) < 0.1, "graves informa 61 Hz");
 }
@@ -222,7 +243,7 @@ void testTopPeaks()
         auto processor = makeProcessor(sampleRate);
         feed(*processor, sampleRate, 3.0, sine(1000.0, 0.5, sampleRate));
         const auto spectrum = liveSpectrum(*processor);
-        const auto peaks = analysis::findTopPeaks(spectrum.data(), sampleRate);
+        const auto peaks = analysis::findTopPeaks(viewOf(spectrum, sampleRate));
         int count = 0;
         for (const auto& peak : peaks) count += peak.valid ? 1 : 0;
         check(count == 1, "un tono puro produce un solo pico (produjo " + juce::String(count) + ")");
@@ -236,7 +257,7 @@ void testTopPeaks()
                                       + 0.1 * std::sin(2 * pi * 1500 * t));
         });
         const auto spectrum = liveSpectrum(*processor);
-        const auto peaks = analysis::findTopPeaks(spectrum.data(), sampleRate);
+        const auto peaks = analysis::findTopPeaks(viewOf(spectrum, sampleRate));
         int count = 0;
         for (const auto& peak : peaks) count += peak.valid ? 1 : 0;
         check(count == 3, "tres tonos producen tres picos (produjo " + juce::String(count) + ")");
@@ -249,7 +270,7 @@ void testTopPeaks()
         auto processor = makeProcessor(sampleRate);
         feed(*processor, sampleRate, 3.0, [&](juce::int64, int) { return gauss(rng); });
         const auto spectrum = liveSpectrum(*processor);
-        const auto peaks = analysis::findTopPeaks(spectrum.data(), sampleRate);
+        const auto peaks = analysis::findTopPeaks(viewOf(spectrum, sampleRate));
         check(peaks[0].valid, "el ruido no rompe la lista de picos");
     }
 }
@@ -262,10 +283,10 @@ void testFrequencyQuery()
     auto processor = makeProcessor(sampleRate);
     feed(*processor, sampleRate, 3.0, sine(frequency, 0.5, sampleRate));
     const auto spectrum = liveSpectrum(*processor);
-    const auto level = analysis::magnitudeToDb(analysis::magnitudeAtFrequency(spectrum.data(), sampleRate, frequency));
+    const auto level = analysis::magnitudeToDb(analysis::magnitudeAtFrequency(viewOf(spectrum, sampleRate), frequency));
     std::cout << "nivel pedido en la frecuencia exacta: " << level << " dBFS" << std::endl;
     check(std::abs(level - (-6.02)) < 0.5, "nivel en la frecuencia exacta cerca de -6 dBFS");
-    const auto far = analysis::magnitudeToDb(analysis::magnitudeAtFrequency(spectrum.data(), sampleRate, frequency + 60.0));
+    const auto far = analysis::magnitudeToDb(analysis::magnitudeAtFrequency(viewOf(spectrum, sampleRate), frequency + 60.0));
     check(far < -60.0, "lejos del tono el nivel es muy bajo");
 }
 
@@ -289,7 +310,7 @@ void testFundamental()
             auto processor = makeProcessor(sampleRate);
             feed(*processor, sampleRate, 3.0, harmonicTone(c.f0, c.first, c.last, sampleRate));
             const auto spectrum = liveSpectrum(*processor);
-            const auto estimate = analysis::estimateFundamental(spectrum.data(), sampleRate);
+            const auto estimate = analysis::estimateFundamental(viewOf(spectrum, sampleRate));
             const auto label = c.name + " @" + juce::String(sampleRate, 0);
             check(estimate.valid, label + ": detecta una nota");
             if (!estimate.valid) continue;
@@ -308,7 +329,7 @@ void testFundamental()
         const auto sharp = 220.0 * std::pow(2.0, 20.0 / 1200.0);
         feed(*processor, sampleRate, 3.0, harmonicTone(sharp, 1, 6, sampleRate));
         const auto spectrum = liveSpectrum(*processor);
-        const auto estimate = analysis::estimateFundamental(spectrum.data(), sampleRate);
+        const auto estimate = analysis::estimateFundamental(viewOf(spectrum, sampleRate));
         const auto note = analysis::describeNote(estimate.frequency, 4);
         check(estimate.valid && note.name == "La 3" && std::abs(note.cents - 20) <= 2,
               "La 3 20 cents alto: " + note.name + " " + juce::String(note.cents) + " cents");
@@ -318,7 +339,7 @@ void testFundamental()
             auto silent = makeProcessor(sampleRate);
             feed(*silent, sampleRate, 2.0, [](juce::int64, int) { return 0.0f; });
             const auto s = liveSpectrum(*silent);
-            check(!analysis::estimateFundamental(s.data(), sampleRate).valid, "silencio: sin nota");
+            check(!analysis::estimateFundamental(viewOf(s, sampleRate)).valid, "silencio: sin nota");
         }
         for (int seed = 1; seed <= 3; ++seed)
         {
@@ -327,7 +348,7 @@ void testFundamental()
             auto noisy = makeProcessor(sampleRate);
             feed(*noisy, sampleRate, 3.0, [&](juce::int64, int) { return gauss(rng); });
             const auto s = liveSpectrum(*noisy);
-            check(!analysis::estimateFundamental(s.data(), sampleRate).valid, "ruido blanco: sin nota (semilla " + juce::String(seed) + ")");
+            check(!analysis::estimateFundamental(viewOf(s, sampleRate)).valid, "ruido blanco: sin nota (semilla " + juce::String(seed) + ")");
         }
     }
 
@@ -352,14 +373,14 @@ void testHistory()
     check(processor->isHistoryRecording() && processor->getHistoryFrameCount() == framesBefore,
           "prepareToPlay con la misma frecuencia de muestreo conserva la captura");
 
-    std::vector<float> average(Processor::spectrumBins), maximum(Processor::spectrumBins);
-    for (int bin = 0; bin < Processor::spectrumBins; ++bin)
+    std::vector<float> average(static_cast<size_t>(processor->getSpectrumBins())), maximum(static_cast<size_t>(processor->getSpectrumBins()));
+    for (int bin = 0; bin < processor->getSpectrumBins(); ++bin)
     {
         average[static_cast<size_t>(bin)] = processor->getHistoryAverageMagnitude(bin);
         maximum[static_cast<size_t>(bin)] = processor->getHistoryMaximumMagnitude(bin);
     }
-    const auto averagePeak = analysis::findBandPeak(average.data(), sampleRate, 250.0, 2000.0);
-    const auto maximumPeak = analysis::findBandPeak(maximum.data(), sampleRate, 250.0, 2000.0);
+    const auto averagePeak = analysis::findBandPeak(viewOf(average, sampleRate), 250.0, 2000.0);
+    const auto maximumPeak = analysis::findBandPeak(viewOf(maximum, sampleRate), 250.0, 2000.0);
     std::cout << "promedio " << analysis::magnitudeToDb(averagePeak.magnitude) << " dBFS, máximo "_u
               << analysis::magnitudeToDb(maximumPeak.magnitude) << " dBFS" << std::endl;
     check(averagePeak.valid && maximumPeak.valid && std::abs(averagePeak.frequency - 500.0) < 0.1, "pico del promedio en 500 Hz");
@@ -399,6 +420,7 @@ void testTimeline()
         const double sampleRate = 48000.0;
         auto processor = makeProcessor(sampleRate);
         processor->setTimelineResolutionPercent(10);
+        processor->setTimelineWindow(Processor::frequencyDetail);
         FakePlayHead playHead;
         playHead.provideBarStart = provideBarStart;
         processor->setPlayHead(&playHead);
@@ -497,7 +519,7 @@ void testEditor()
         if (auto* group = dynamic_cast<juce::GroupComponent*>(component))
         {
             check(!hasMojibake(group->getText()), "grupo sin mojibake: " + group->getText());
-            foundAccentedGroup = foundAccentedGroup || group->getText() == juce::String::fromUTF8("Análisis en vivo");
+            foundAccentedGroup = foundAccentedGroup || group->getText() == juce::String::fromUTF8("Cronología musical");
         }
         if (auto* button = dynamic_cast<juce::TextButton*>(component))
             check(!hasMojibake(button->getButtonText()), "botón sin mojibake: "_u + button->getButtonText());
@@ -507,15 +529,10 @@ void testEditor()
             for (int i = 0; i < combo->getNumItems(); ++i)
                 check(!hasMojibake(combo->getItemText(i)), "opción sin mojibake: "_u + combo->getItemText(i));
     }
-    check(foundAccentedGroup, "el grupo \"Análisis en vivo\" conserva la tilde"_u);
+    check(foundAccentedGroup, "el grupo \"Cronología musical\" conserva la tilde"_u);
 
-    ResultTextEditor* result = nullptr;
-    ShortcutAwareTextEditor* frequency = nullptr;
-    for (auto* component : all)
-    {
-        if (auto* r = dynamic_cast<ResultTextEditor*>(component)) result = r;
-        else if (auto* f = dynamic_cast<ShortcutAwareTextEditor*>(component)) frequency = f;
-    }
+    ResultTextEditor* result = findByTitle<ResultTextEditor>(editor, resultTitle);
+    ShortcutAwareTextEditor* frequency = findByTitle<ShortcutAwareTextEditor>(editor, "Frecuencia en hercios");
     check(result != nullptr && frequency != nullptr, "se encuentran el cuadro de resultados y el campo de frecuencia");
     if (result == nullptr || frequency == nullptr)
         return;
@@ -531,6 +548,7 @@ void testEditor()
         { 'P', 0, "Ctrl+Alt+P", "DIEZ PICOS DEL ANÁLISIS EN VIVO"_u },
         { 'N', 0, "Ctrl+Alt+N", "NOTA FUNDAMENTAL ESTIMADA" },
         { 'H', 0, "Ctrl+Alt+H", "historial está vacío"_u },
+        { 'D', 0, "Ctrl+Alt+D", "DIAGNÓSTICO"_u },
         { 'T', 0, "Ctrl+Alt+T", "Todavía no hay posiciones musicales"_u },
         { juce::KeyPress::leftKey, 0, "Ctrl+Alt+Izquierda", "Todavía no hay posiciones musicales"_u },
         { juce::KeyPress::rightKey, 0, "Ctrl+Alt+Derecha", "Todavía no hay posiciones musicales"_u },
@@ -655,7 +673,7 @@ void testRobustness()
             check(processor->getHistoryFrameCount() == static_cast<std::uint64_t>(expectedFrames),
                   label + ": " + juce::String(expectedFrames) + " ventanas (hay " + juce::String(static_cast<juce::int64>(processor->getHistoryFrameCount())) + ")");
             const auto spectrum = liveSpectrum(*processor);
-            const auto peak = analysis::findBandPeak(spectrum.data(), sampleRate, 500.0, 2000.0);
+            const auto peak = analysis::findBandPeak(viewOf(spectrum, sampleRate), 500.0, 2000.0);
             if (blockSize == 512)
             {
                 referenceFrequency = peak.frequency;
@@ -674,11 +692,11 @@ void testRobustness()
     for (const double sampleRate : { 8000.0, 11025.0, 22050.0, 32000.0, 44100.0, 48000.0, 88200.0, 96000.0, 176400.0, 192000.0, 384000.0 })
     {
         auto processor = makeProcessor(sampleRate);
-        feedSamples(*processor, std::max<juce::int64>(static_cast<juce::int64>(sampleRate * 3.0), 32768 + 8192 * 14),
+        feedSamples(*processor, std::max<juce::int64>(static_cast<juce::int64>(sampleRate * 3.0), Processor::fftSizeFor(sampleRate) * 5 / 4 + (Processor::fftSizeFor(sampleRate) / 4) * 14),
                     sine(1000.0, 0.5, sampleRate), 1024, 2, nullptr, sampleRate);
         const auto spectrum = liveSpectrum(*processor);
-        const auto peak = analysis::findBandPeak(spectrum.data(), sampleRate, 500.0, 2000.0);
-        const auto binWidth = analysis::binWidthFor(sampleRate);
+        const auto peak = analysis::findBandPeak(viewOf(spectrum, sampleRate), 500.0, 2000.0);
+        const auto binWidth = sampleRate / Processor::fftSizeFor(sampleRate);
         const auto level = analysis::magnitudeToDb(peak.magnitude);
         check(peak.valid && std::abs(peak.frequency - 1000.0) < 0.1 * binWidth + 0.01
               && std::abs(level + 6.02) < 0.3,
@@ -696,7 +714,7 @@ void testRobustness()
         processor->prepareToPlay(sampleRate, 512);
         feedSamples(*processor, 3 * 48000, sine(1000.0, 0.5, sampleRate), 512, 1, nullptr, sampleRate);
         const auto spectrum = liveSpectrum(*processor);
-        const auto peak = analysis::findBandPeak(spectrum.data(), sampleRate, 500.0, 2000.0);
+        const auto peak = analysis::findBandPeak(viewOf(spectrum, sampleRate), 500.0, 2000.0);
         check(peak.valid && std::abs(analysis::magnitudeToDb(peak.magnitude) + 6.02) < 0.3, "mono: 1000 Hz a -6 dBFS");
     }
 
@@ -730,14 +748,14 @@ void testRobustness()
         feedSamples(*processor, 3 * 44100, sine(1000.0, 0.5, sampleRate), 512);
         const auto spectrum = liveSpectrum(*processor);
         check(allFinite(spectrum), "el espectro en vivo sigue siendo finito");
-        std::vector<float> average(Processor::spectrumBins), maximum(Processor::spectrumBins);
-        for (int bin = 0; bin < Processor::spectrumBins; ++bin)
+        std::vector<float> average(static_cast<size_t>(processor->getSpectrumBins())), maximum(static_cast<size_t>(processor->getSpectrumBins()));
+        for (int bin = 0; bin < processor->getSpectrumBins(); ++bin)
         {
             average[static_cast<size_t>(bin)] = processor->getHistoryAverageMagnitude(bin);
             maximum[static_cast<size_t>(bin)] = processor->getHistoryMaximumMagnitude(bin);
         }
         check(allFinite(average) && allFinite(maximum), "el historial sigue siendo finito");
-        const auto peak = analysis::findBandPeak(spectrum.data(), sampleRate, 500.0, 2000.0);
+        const auto peak = analysis::findBandPeak(viewOf(spectrum, sampleRate), 500.0, 2000.0);
         check(peak.valid && std::abs(analysis::magnitudeToDb(peak.magnitude) + 6.02) < 0.3,
               "tras los valores inválidos el análisis se recupera (1000 Hz a -6 dBFS)"_u);
     }
@@ -806,9 +824,7 @@ void testStaleAudioNotice()
     CamiloSpectrumAnalyzerAudioProcessorEditor editor(*processor);
     std::vector<juce::Component*> all;
     collectComponents(editor, all);
-    ResultTextEditor* result = nullptr;
-    for (auto* component : all)
-        if (auto* r = dynamic_cast<ResultTextEditor*>(component)) result = r;
+    auto* result = findByTitle<ResultTextEditor>(editor, resultTitle);
     check(result != nullptr, "se encuentra el cuadro de resultados");
     if (result == nullptr) return;
 
@@ -947,13 +963,8 @@ void testSpeechService()
             CamiloSpectrumAnalyzerAudioProcessorEditor editor(*processor, std::move(backend));
             std::vector<juce::Component*> all;
             collectComponents(editor, all);
-            ResultTextEditor* result = nullptr;
-            juce::Label* status = nullptr;
-            for (auto* component : all)
-            {
-                if (auto* r = dynamic_cast<ResultTextEditor*>(component)) result = r;
-                if (auto* l = dynamic_cast<juce::Label*>(component); l != nullptr && l->getTitle() == "Estado de NVDA"_u) status = l;
-            }
+            auto* result = findByTitle<ResultTextEditor>(editor, resultTitle);
+            auto* status = findByTitle<juce::Label>(editor, "Estado de NVDA"_u);
             check(result != nullptr && status != nullptr, "el editor tiene cuadro de resultados y etiqueta de estado");
             if (result != nullptr && status != nullptr)
             {
@@ -1006,14 +1017,14 @@ void testConcurrency()
 
     processor->startHistoryCapture();
     int iterations = 0, tornReads = 0, readPoints = 0;
-    std::vector<float> scratch(Processor::spectrumBins);
+    std::vector<float> scratch(static_cast<size_t>(processor->getSpectrumBins()));
     while (!audioDone.load())
     {
         switch (iterations % 12)
         {
             case 0:  if (iterations % 120 == 0) processor->startHistoryCapture(); break;
-            case 1:  for (int b = 0; b < Processor::spectrumBins; ++b) scratch[static_cast<size_t>(b)] = processor->getMagnitude(b); break;
-            case 2:  for (int b = 0; b < Processor::spectrumBins; b += 7) scratch[static_cast<size_t>(b)] = processor->getHistoryAverageMagnitude(b) + processor->getHistoryMaximumMagnitude(b); break;
+            case 1:  for (int b = 0; b < processor->getSpectrumBins(); ++b) scratch[static_cast<size_t>(b)] = processor->getMagnitude(b); break;
+            case 2:  for (int b = 0; b < processor->getSpectrumBins(); b += 7) scratch[static_cast<size_t>(b)] = processor->getHistoryAverageMagnitude(b) + processor->getHistoryMaximumMagnitude(b); break;
             case 3:  processor->setTimelineResolutionPercent(iterations % 3 == 0 ? 1 : (iterations % 3 == 1 ? 5 : 10)); break;
             case 4:  if (iterations % 120 == 52) processor->stopHistoryCapture(); break;
             case 5:  { juce::MemoryBlock block; processor->getStateInformation(block); processor->setStateInformation(block.getData(), static_cast<int>(block.getSize())); } break;
@@ -1101,10 +1112,465 @@ void testTiming()
         }
     }
 }
+//==============================================================================
+void testAdaptiveFftSize()
+{
+    section("FFT adaptada a la frecuencia de muestreo"_u);
+    struct Expectation { double sampleRate; int order; };
+    const Expectation table[] = { { 8000.0, 12 }, { 11025.0, 13 }, { 22050.0, 14 }, { 32000.0, 14 }, { 44100.0, 15 },
+                                  { 48000.0, 15 }, { 88200.0, 16 }, { 96000.0, 16 }, { 176400.0, 17 }, { 192000.0, 17 }, { 384000.0, 18 } };
+    for (const auto& e : table)
+    {
+        const auto order = Processor::chooseFftOrder(e.sampleRate);
+        const auto binWidth = e.sampleRate / static_cast<double>(1 << order);
+        check(order == e.order, "orden de la FFT a " + juce::String(e.sampleRate, 0) + " Hz: " + juce::String(order));
+        check(binWidth > 1.3 && binWidth < 2.0, "paso de " + juce::String(binWidth, 2) + " Hz por bin a " + juce::String(e.sampleRate, 0) + " Hz");
+    }
+    check(Processor::chooseFftOrder(0.0) == 15 && Processor::chooseFftOrder(-5.0) == 15, "una frecuencia de muestreo inválida usa el tamaño por defecto"_u);
+
+    // The processor follows the sample rate.
+    auto processor = makeProcessor(44100.0);
+    check(processor->getFftSize() == 32768 && processor->getSpectrumBins() == 16385 && processor->getHopSize() == 8192, "44,1 kHz: FFT de 32768 puntos");
+    processor->prepareToPlay(96000.0, 512);
+    check(processor->getFftSize() == 65536 && processor->getSpectrumBins() == 32769, "96 kHz: FFT de 65536 puntos");
+    processor->prepareToPlay(44100.0, 512);
+    check(processor->getFftSize() == 32768, "al volver a 44,1 kHz vuelve la FFT de 32768");
+
+    // A low note keeps its precision at high sample rates (this is what the adaptation is for).
+    for (const double sampleRate : { 88200.0, 96000.0, 176400.0, 192000.0 })
+    {
+        auto high = makeProcessor(sampleRate);
+        const auto f0 = 41.2034; // E1
+        feedSamples(*high, std::max<juce::int64>(static_cast<juce::int64>(sampleRate * 3.0), Processor::fftSizeFor(sampleRate) * 2),
+                    harmonicTone(f0, 1, 10, sampleRate), 1024, 2, nullptr, sampleRate);
+        const auto spectrum = liveSpectrum(*high);
+        const auto estimate = analysis::estimateFundamental(viewOf(spectrum, sampleRate));
+        const auto label = "E1 a " + juce::String(sampleRate, 0) + " Hz";
+        check(estimate.valid, label + ": detecta la nota");
+        if (!estimate.valid) continue;
+        const auto cents = 1200.0 * std::log2(estimate.frequency / f0);
+        std::cout << label << ": " << estimate.frequency << " Hz, " << cents << " cents de error" << std::endl;
+        check(std::abs(cents) < 3.0, label + ": error menor que 3 cents");
+        check(analysis::describeNote(estimate.frequency, 4).name == "Mi 1", label + ": es Mi 1");
+    }
+}
+
+void testTimelineWindows()
+{
+    section("Cronología: la ventana corta separa cambios dentro del pulso"_u);
+    const double sampleRate = 44100.0;
+    // 120 BPM: a beat is 22050 samples. First half of each beat 440 Hz, second half 1000 Hz.
+    const auto alternating = [=](juce::int64 n, int)
+    {
+        const auto first = ((n % 22050) < 11025);
+        const auto f = first ? 440.0 : 1000.0;
+        return static_cast<float>(0.5 * std::sin(2.0 * pi * f * static_cast<double>(n) / sampleRate));
+    };
+
+    double ratioForWindow[3] = { 0.0, 0.0, 0.0 };
+    for (int window = 0; window < 3; ++window)
+    {
+        auto processor = makeProcessor(sampleRate);
+        processor->setTimelineResolutionPercent(10);
+        processor->setTimelineWindow(window);
+        FakePlayHead playHead;
+        processor->setPlayHead(&playHead);
+        processor->startHistoryCapture();
+        feedSamples(*processor, static_cast<juce::int64>(sampleRate * 14.0), alternating, 512, 2, &playHead, sampleRate);
+
+        const auto expectedMs = window == 0 ? 743 : (window == 1 ? 186 : 93);
+        double sumFirst = 0.0, sumSecond = 0.0; int nFirst = 0, nSecond = 0;
+        const auto count = processor->getTimelinePointCount();
+        int checkedWindow = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            Processor::TimelinePoint p;
+            if (!processor->getTimelinePoint(i, p) || p.bar < 2) continue; // skip the first seconds
+            if (std::abs(p.windowMilliseconds - expectedMs) <= 1) ++checkedWindow;
+            // band 2 (250-500 Hz) holds the 440 Hz tone. Centres far from the change at 50 %.
+            if (p.percent == 20 || p.percent == 30) { sumFirst += p.magnitudes[2]; ++nFirst; }
+            if (p.percent == 70 || p.percent == 80) { sumSecond += p.magnitudes[2]; ++nSecond; }
+        }
+        processor->setPlayHead(nullptr);
+        check(nFirst > 5 && nSecond > 5, "ventana " + juce::String(window) + ": hay posiciones en ambas mitades del pulso (" + juce::String(nFirst) + " y " + juce::String(nSecond) + ")");
+        check(checkedWindow > 10, "ventana " + juce::String(window) + ": cada posición indica su ventana de "_u + juce::String(expectedMs) + " ms");
+        const auto meanFirst = nFirst > 0 ? sumFirst / nFirst : 0.0;
+        const auto meanSecond = nSecond > 0 ? sumSecond / nSecond : 0.0;
+        ratioForWindow[window] = meanSecond > 1.0e-9 ? meanFirst / meanSecond : 1.0e9;
+        std::cout << "ventana " << window << " (" << expectedMs << " ms): contraste del tono de 440 Hz entre mitades del pulso = "
+                  << ratioForWindow[window] << std::endl;
+    }
+    check(ratioForWindow[0] < 4.0, "con la ventana larga las dos mitades del pulso se mezclan");
+    check(ratioForWindow[1] > 20.0, "con la ventana equilibrada se separan claramente");
+    check(ratioForWindow[2] > 20.0, "con la ventana de detalle temporal se separan claramente");
+
+    // switching the window while capturing never breaks anything
+    auto processor = makeProcessor(sampleRate);
+    FakePlayHead playHead;
+    processor->setPlayHead(&playHead);
+    processor->startHistoryCapture();
+    for (int round = 0; round < 6; ++round)
+    {
+        processor->setTimelineWindow(round % 3);
+        feedSamples(*processor, 44100, alternating, 512, 2, &playHead, sampleRate);
+    }
+    processor->setPlayHead(nullptr);
+    check(processor->getTimelinePointCount() > 20, "cambiar de ventana durante la captura sigue registrando posiciones");
+    checkTimelineInvariants(*processor, "cambios de ventana");
+}
+
+void testOctaveAmbiguity()
+{
+    section("Nota fundamental: octava dudosa"_u);
+    const double sampleRate = 44100.0;
+    // Fundamental weaker than the second harmonic: a spectrum cannot tell 110 Hz from 220 Hz for sure.
+    const double amplitudes[] = { 0.45, 1.0, 0.3, 0.5, 0.2, 0.3 };
+    auto processor = makeProcessor(sampleRate);
+    feedSamples(*processor, 3 * 44100, [&](juce::int64 n, int)
+    {
+        double sum = 0.0;
+        for (int h = 1; h <= 6; ++h)
+            sum += amplitudes[h - 1] * std::sin(2.0 * pi * 110.0 * h * static_cast<double>(n) / sampleRate);
+        return static_cast<float>(0.3 * sum);
+    }, 512);
+    const auto spectrum = liveSpectrum(*processor);
+    const auto estimate = analysis::estimateFundamental(viewOf(spectrum, sampleRate));
+    check(estimate.valid, "se detecta una nota");
+    if (!estimate.valid) return;
+    const bool saysLow = std::abs(1200.0 * std::log2(estimate.frequency / 110.0)) < 5.0;
+    const bool saysHigh = std::abs(1200.0 * std::log2(estimate.frequency / 220.0)) < 5.0;
+    const bool flagsLow = estimate.alternativeFrequency > 0.0 && std::abs(1200.0 * std::log2(estimate.alternativeFrequency / 110.0)) < 10.0;
+    std::cout << "estimación: "_u << estimate.frequency << " Hz, alternativa: " << estimate.alternativeFrequency << " Hz" << std::endl;
+    check(saysLow || (saysHigh && flagsLow), "o acierta 110 Hz o avisa de que 110 Hz es una alternativa (nunca falla en silencio)");
+
+    // A clear harmonic tone is not flagged as ambiguous.
+    auto clear = makeProcessor(sampleRate);
+    feedSamples(*clear, 3 * 44100, harmonicTone(196.0, 1, 8, sampleRate), 512);
+    const auto clearSpectrum = liveSpectrum(*clear);
+    const auto clearEstimate = analysis::estimateFundamental(viewOf(clearSpectrum, sampleRate));
+    check(clearEstimate.valid && clearEstimate.alternativeFrequency == 0.0, "un tono armónico claro no se marca como dudoso"_u);
+}
+
+void testDiagnosticsLog()
+{
+    section("Registro de diagnóstico"_u);
+    const auto path = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("camilo-log-test").getChildFile("registro.log");
+    path.getParentDirectory().deleteRecursively();
+    diagnostics::setLogFile(path);
+    check(diagnostics::getLogFile() == path, "el registro se puede redirigir");
+    check(diagnostics::tail(5).isEmpty(), "un registro que no existe devuelve texto vacío"_u);
+
+    diagnostics::log("primera línea"_u);
+    diagnostics::log("segunda\nlínea con salto"_u);
+    diagnostics::log("tercera");
+    const auto tail = diagnostics::tail(2);
+    check(path.existsAsFile(), "se crea el archivo y su carpeta");
+    check(tail.contains("tercera") && tail.contains("segunda") && !tail.contains("primera"), "tail devuelve las últimas líneas"_u);
+    check(path.loadFileAsString().contains("primera línea"_u), "las tildes se guardan bien (UTF-8)");
+    check(path.loadFileAsString().startsWith("20"), "cada línea lleva fecha y hora"_u);
+
+    // several threads logging at once: no line is lost or mixed up
+    diagnostics::setLogFile(path.getSiblingFile("concurrente.log"));
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t)
+        threads.emplace_back([t] { for (int i = 0; i < 100; ++i) diagnostics::log("hilo " + juce::String(t) + " linea " + juce::String(i)); });
+    for (auto& thread : threads) thread.join();
+    juce::StringArray lines;
+    lines.addLines(diagnostics::getLogFile().loadFileAsString());
+    lines.removeEmptyStrings();
+    check(lines.size() == 400, "cuatro hilos escriben 400 líneas completas (hay "_u + juce::String(lines.size()) + ")");
+
+    // the file does not grow without limit: it rotates at about 256 KB
+    diagnostics::setLogFile(path.getSiblingFile("rotacion.log"));
+    const auto filler = juce::String::repeatedString("x", 1000);
+    for (int i = 0; i < 400; ++i) diagnostics::log(filler);
+    check(diagnostics::getLogFile().getSize() < 300 * 1024, "el registro no supera unos 300 KB");
+    check(path.getSiblingFile("rotacion.anterior.log").existsAsFile(), "al llegar al límite se conserva una copia anterior"_u);
+
+    // an unwritable location never throws
+    diagnostics::setLogFile(juce::File("/proc/no-se-puede-escribir/registro.log"));
+    diagnostics::log("esto no debe fallar");
+    check(true, "escribir donde no se puede no lanza excepciones");
+
+    path.getParentDirectory().deleteRecursively();
+    diagnostics::setLogFile(juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("camilo-tests").getChildFile("registro.log"));
+}
+
+void testDiagnosticsEditor()
+{
+    section("Diagnóstico desde el editor"_u);
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto path = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("camilo-diag-test").getChildFile("registro.log");
+    path.getParentDirectory().deleteRecursively();
+    diagnostics::setLogFile(path);
+
+    auto processor = makeProcessor(44100.0, 256);
+    feed(*processor, 44100.0, 0.5, sine(440.0, 0.5, 44100.0), 256);
+    CamiloSpectrumAnalyzerAudioProcessorEditor editor(*processor);
+    std::vector<juce::Component*> all;
+    collectComponents(editor, all);
+    auto* result = findByTitle<ResultTextEditor>(editor, resultTitle);
+    check(result != nullptr, "se encuentra el cuadro de resultados");
+    if (result == nullptr) return;
+
+    const auto ctrlAlt = juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier;
+    check(editor.keyPressed(juce::KeyPress('D', juce::ModifierKeys(ctrlAlt), 0), nullptr), "Ctrl+Alt+D es un atajo reconocido");
+    const auto text = result->getText();
+    check(text.contains("DIAGNÓSTICO"_u) && text.contains("Versión del plugin: 0.3.0"_u), "el diagnóstico indica la versión"_u);
+    check(text.contains("Frecuencia de muestreo: 44100 hercios"_u), "indica la frecuencia de muestreo");
+    check(text.contains("Tamaño de bloque más reciente: 256 muestras"_u), "indica el tamaño de bloque"_u);
+    check(text.contains("FFT del análisis: 32768 muestras"_u), "indica el tamaño de la FFT"_u);
+    check(text.contains(path.getFullPathName()), "indica dónde está el archivo de registro"_u);
+    check(text.contains("prepareToPlay: 44100 Hz"_u), "incluye las últimas líneas del registro"_u);
+    check(!hasMojibake(text), "el texto no tiene mojibake");
+
+    // health checks write to the log only when something changes
+    juce::MidiBuffer midi;
+    juce::AudioBuffer<float> bad(2, 64);
+    for (int i = 0; i < 64; ++i) { bad.setSample(0, i, std::numeric_limits<float>::quiet_NaN()); bad.setSample(1, i, 0.1f); }
+    processor->processBlock(bad, midi);
+    editor.checkHealth();
+    check(diagnostics::tail(20).contains("valores no válidos"_u), "una entrada con NaN queda registrada");
+    const auto sizeBefore = path.getSize();
+    editor.checkHealth();
+    check(path.getSize() == sizeBefore, "sin novedades no se escribe nada más"_u);
+    juce::Thread::sleep(1300);
+    editor.checkHealth();
+    check(diagnostics::tail(20).contains("Ya no llega audio"_u), "se registra que el audio se detuvo");
+    feed(*processor, 44100.0, 0.1, sine(440.0, 0.5, 44100.0), 256);
+    editor.checkHealth();
+    check(diagnostics::tail(20).contains("Vuelve a llegar audio"_u), "y que volvió"_u);
+
+    path.getParentDirectory().deleteRecursively();
+    diagnostics::setLogFile(juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("camilo-tests").getChildFile("registro.log"));
+}
+
+//==============================================================================
+void checkLayout(CamiloSpectrumAnalyzerAudioProcessorEditor& editor, const juce::String& label)
+{
+    std::vector<juce::Component*> controls;
+    for (auto* child : editor.getChildren())
+    {
+        if (!child->isVisible() || dynamic_cast<juce::GroupComponent*>(child) != nullptr)
+            continue;
+        if (dynamic_cast<juce::Button*>(child) || dynamic_cast<juce::ComboBox*>(child)
+            || dynamic_cast<juce::TextEditor*>(child) || dynamic_cast<juce::Label*>(child))
+            controls.push_back(child);
+    }
+
+    const auto bounds = editor.getLocalBounds();
+    bool allInside = true, allBigEnough = true, noOverlap = true;
+    juce::String problems;
+    for (size_t i = 0; i < controls.size(); ++i)
+    {
+        const auto b = controls[i]->getBounds();
+        if (!bounds.contains(b)) { allInside = false; problems << " fuera: " << controls[i]->getTitle(); }
+        if (b.getWidth() < 40 || b.getHeight() < 20) { allBigEnough = false; problems << " pequeño: "_u << controls[i]->getTitle(); }
+        for (size_t j = i + 1; j < controls.size(); ++j)
+            if (b.intersects(controls[j]->getBounds()))
+            {
+                noOverlap = false;
+                problems << " solapa: " << controls[i]->getTitle() << " con " << controls[j]->getTitle();
+            }
+        if (auto* button = dynamic_cast<juce::TextButton*>(controls[i]))
+        {
+            const auto needed = editor.getLookAndFeel().getTextButtonWidthToFitText(*button, button->getHeight());
+            if (button->getWidth() + 8 < needed)
+            {
+                allBigEnough = false;
+                problems << " texto no cabe: " << button->getButtonText() << " (" << button->getWidth() << " < " << needed << ")";
+            }
+        }
+    }
+    check(allInside && allBigEnough && noOverlap, label + ": ningún control se sale, se solapa o queda sin sitio"_u + problems);
+}
+
+void testInterface()
+{
+    section("Interfaz: pestañas, atajos, estado, cronología y diseño"_u);
+    juce::ScopedJuceInitialiser_GUI gui;
+    using Tab = CamiloSpectrumAnalyzerAudioProcessorEditor::Tab;
+    const auto ctrlAlt = juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier;
+
+    auto processor = makeProcessor(44100.0);
+    FakePlayHead playHead;
+    auto backend = std::make_unique<FakeBackend>();
+    auto* fake = backend.get();
+    std::vector<juce::String> clipboard;
+    {
+        CamiloSpectrumAnalyzerAudioProcessorEditor editor(*processor, std::move(backend));
+        editor.setClipboardWriter([&](const juce::String& text) { clipboard.push_back(text); });
+        const auto press = [&](int code, bool shift = false)
+        {
+            return editor.keyPressed(juce::KeyPress(code, juce::ModifierKeys(ctrlAlt | (shift ? juce::ModifierKeys::shiftModifier : 0)), 0), nullptr);
+        };
+
+        auto* result = findByTitle<ResultTextEditor>(editor, resultTitle);
+        auto* helpBox = findByTitle<ResultTextEditor>(editor, "Ayuda y atajos"_u);
+        auto* statusBar = findByTitle<juce::Label>(editor, "Estado general"_u);
+        auto* captureState = findByTitle<juce::Label>(editor, "Estado de la captura"_u);
+        auto* positionLabel = findByTitle<juce::Label>(editor, "Posición de la cronología"_u);
+        auto* fullButton = findByTitle<juce::TextButton>(editor, "Resumen completo"_u);
+        auto* reportButton = findByTitle<juce::TextButton>(editor, "Informe de la captura"_u);
+        auto* resolution = findByTitle<juce::ComboBox>(editor, "Resolución de la cronología musical"_u);
+        auto* toggleButton = findByTitle<juce::TextButton>(editor, "Iniciar captura"_u);
+        auto* barInput = findByTitle<ShortcutAwareTextEditor>(editor, "Ir al compás"_u);
+        check(result && helpBox && statusBar && captureState && positionLabel && fullButton && reportButton && resolution && toggleButton && barInput,
+              "se encuentran los controles principales por su título"_u);
+        if (!(result && helpBox && statusBar && captureState && positionLabel && fullButton && reportButton && resolution && toggleButton && barInput))
+            return;
+
+        // ---- tabs
+        check(editor.getCurrentTab() == Tab::live, "se abre en la pestaña En vivo"_u);
+        check(fullButton->isVisible() && !reportButton->isVisible() && !resolution->isVisible() && !helpBox->isVisible(),
+              "solo se ven los controles de la pestaña actual"_u);
+        const struct { int key; Tab tab; const char* name; } tabs[] = {
+            { '2', Tab::capture, "Captura" }, { '3', Tab::settings, "Ajustes" }, { '4', Tab::help, "Ayuda" }, { '1', Tab::live, "En vivo" } };
+        int tabNumber = 0;
+        for (const auto& t : tabs)
+        {
+            ++tabNumber;
+            const auto before = fake->count();
+            check(press(t.key), juce::String("Ctrl+Alt+") + juce::String::charToString(static_cast<juce::juce_wchar>(t.key)) + " es un atajo reconocido");
+            check(editor.getCurrentTab() == t.tab, juce::String("cambia a la pestaña "_u) + t.name);
+            check(fullButton->isVisible() == (t.tab == Tab::live) && reportButton->isVisible() == (t.tab == Tab::capture)
+                  && resolution->isVisible() == (t.tab == Tab::settings) && helpBox->isVisible() == (t.tab == Tab::help),
+                  juce::String("pestaña "_u) + t.name + ": solo se ven sus controles");
+            auto* tabButton = findByTitle<juce::TextButton>(editor, "Pestaña "_u + juce::String(t.name));
+            check(tabButton != nullptr && tabButton->getToggleState(), juce::String("el botón de la pestaña "_u) + t.name + " queda marcado");
+            check(waitUntil([&] { return fake->count() > before; }, 3000), juce::String("se anuncia la pestaña "_u) + t.name);
+            (void) tabNumber;
+        }
+        check(fake->at(fake->count() - 1).startsWith("Pestaña En vivo, 1 de 4"_u), "el anuncio dice nombre y posición de la pestaña"_u);
+        findByTitle<juce::TextButton>(editor, "Pestaña Ajustes"_u)->triggerClick();
+        pump(200); // triggerClick() is asynchronous
+        check(editor.getCurrentTab() == Tab::settings, "pulsar el botón de una pestaña también la abre"_u);
+        editor.showTab(Tab::live, false);
+
+        // ---- the shortcut table is the single source of truth
+        {
+            std::set<std::pair<int, bool>> seen;
+            bool allHandled = true, allFound = true, helpMentionsAll = true, unique = true;
+            const auto help = shortcuts::makeHelpText();
+            for (const auto& entry : shortcuts::all())
+            {
+                unique = unique && seen.insert({ entry.keyCode, entry.shift }).second;
+                const juce::KeyPress key(entry.keyCode, juce::ModifierKeys(ctrlAlt | (entry.shift ? juce::ModifierKeys::shiftModifier : 0)), 0);
+                const auto* found = shortcuts::find(key);
+                allFound = allFound && found != nullptr && found->action == entry.action;
+                allHandled = allHandled && editor.keyPressed(key, nullptr);
+                helpMentionsAll = helpMentionsAll && help.contains(entry.keys) && helpBox->getText().contains(entry.keys);
+            }
+            check(shortcuts::all().size() >= 20, "la tabla tiene todos los atajos");
+            check(unique, "ningún atajo está repetido"_u);
+            check(allFound, "cada atajo de la tabla se localiza por su tecla");
+            check(allHandled, "el teclado ejecuta todos los atajos de la tabla");
+            check(helpMentionsAll, "la ayuda menciona todos los atajos de la tabla");
+            check(!hasMojibake(help), "la ayuda no tiene mojibake");
+            check(!shortcuts::find(juce::KeyPress('R', juce::ModifierKeys(juce::ModifierKeys::ctrlModifier), 0)), "sin Alt no hay atajo");
+            check(!shortcuts::find(juce::KeyPress('Q', juce::ModifierKeys(ctrlAlt), 0)), "una tecla sin atajo no se captura");
+            editor.showTab(Tab::live, false);
+            processor->clearHistory();
+        }
+
+        // ---- status line, capture state
+        const auto statusNow = [&] { editor.refreshStatus(); return statusBar->getText(); };
+        check(statusNow().startsWith("Audio: todavía no llega"_u) && statusNow().contains("NVDA: "_u), "sin audio: la barra de estado lo dice");
+        check(captureState->getText().startsWith("Sin captura"_u), "sin captura: el estado de la captura lo dice");
+        check(positionLabel->getText().startsWith("Cronología vacía"_u), "sin cronología: la posición lo dice"_u);
+        processor->setPlayHead(&playHead);
+        feedSamples(*processor, 22050, sine(440.0, 0.5, 44100.0), 512, 2, &playHead, 44100.0);
+        check(statusNow().contains("Audio: llega. 44100 hercios, FFT de 32768 puntos. Captura: detenida."_u), "con audio: llega, frecuencia, FFT y captura detenida");
+        check(press(juce::KeyPress::spaceKey) && processor->isHistoryRecording(), "Ctrl+Alt+Espacio inicia la captura");
+        check(statusNow().contains("Captura: activa"_u) && captureState->getText().startsWith("Captura activa"_u), "la barra y el estado muestran la captura activa");
+        check(toggleButton->getButtonText() == "Detener captura"_u, "el botón principal pasa a «Detener captura»"_u);
+        feedSamples(*processor, 44100 * 10, sine(440.0, 0.5, 44100.0), 512, 2, &playHead, 44100.0);
+        check(press(juce::KeyPress::spaceKey) && !processor->isHistoryRecording(), "Ctrl+Alt+Espacio detiene la captura");
+        check(captureState->getText().startsWith("Captura detenida"_u) && toggleButton->getButtonText() == "Iniciar captura"_u, "tras detener, el estado y el botón lo reflejan"_u);
+        check(result->getText().contains("INFORME DEL HISTORIAL"_u), "al detener se muestra el informe");
+
+        // ---- timeline navigation
+        const auto count = processor->getTimelinePointCount();
+        check(count > 30, "hay posiciones en la cronología ("_u + juce::String(count) + ")");
+        check(press(juce::KeyPress::homeKey) && result->getText().contains("Posición 1 de "_u + juce::String(count)), "Ctrl+Alt+Inicio va a la primera posición"_u);
+        check(positionLabel->getText().startsWith("Posición 1 de "_u + juce::String(count) + ": compás 1"_u), "la etiqueta muestra la posición y el compás"_u);
+        check(press(juce::KeyPress::endKey) && result->getText().contains("Posición "_u + juce::String(count) + " de "_u + juce::String(count)), "Ctrl+Alt+Fin va a la última"_u);
+        check(press(juce::KeyPress::leftKey) && result->getText().contains("Posición "_u + juce::String(count - 1) + " de "_u), "Ctrl+Alt+Flecha izquierda retrocede una");
+        check(press(juce::KeyPress::rightKey) && result->getText().contains("Posición "_u + juce::String(count) + " de "_u), "Ctrl+Alt+Flecha derecha avanza una");
+        barInput->setText("3", juce::dontSendNotification);
+        barInput->onReturnKey();
+        check(result->getText().contains("Compás: 3"_u) && !result->getText().contains("no está registrado"_u), "«Ir al compás» 3 lee una posición del compás 3"_u);
+        barInput->setText("999", juce::dontSendNotification);
+        barInput->onReturnKey();
+        check(result->getText().contains("no está registrado"_u) && result->getText().contains("Posición "_u + juce::String(count) + " de "_u), "un compás que no existe avisa y muestra la última"_u);
+        barInput->setText("", juce::dontSendNotification);
+        barInput->onReturnKey();
+        check(result->getText().contains("Escribe el número de compás"_u), "un campo vacío pide el número"_u);
+        check(press('G') && editor.getCurrentTab() == Tab::capture, "Ctrl+Alt+G abre la pestaña Captura"_u);
+        editor.showTab(Tab::live, false);
+        processor->setPlayHead(nullptr);
+
+        // ---- repeat, copy
+        press('R');
+        const auto reading = result->getText();
+        const bool reachedBackend = waitUntil([&] { return fake->at(fake->count() - 1).contains("ANÁLISIS DE FRECUENCIAS"_u); }, 3000);
+        if (!reachedBackend)
+            for (size_t k = fake->count() > 3 ? fake->count() - 3 : 0; k < fake->count(); ++k)
+                std::cout << "  último dicho [" << k << "]: " << fake->at(k).substring(0, 90).replaceCharacters("\n", " ") << std::endl;
+        check(reachedBackend, "la lectura llega al backend");
+        const auto spokenBefore = fake->count();
+        check(press('E'), "Ctrl+Alt+E es un atajo reconocido");
+        check(waitUntil([&] { return fake->count() > spokenBefore; }, 3000) && fake->at(fake->count() - 1).contains("ANÁLISIS DE FRECUENCIAS"_u), "Ctrl+Alt+E repite la última lectura"_u);
+        clipboard.clear();
+        check(press('C') && clipboard.size() == 1 && clipboard[0] == result->getText(), "Ctrl+Alt+C copia el resultado");
+        editor.showTab(Tab::settings, false);
+        findByTitle<juce::TextButton>(editor, "Copiar diagnóstico"_u)->triggerClick();
+        pump(200);
+        check(clipboard.size() == 2 && clipboard[1].contains("DIAGNÓSTICO"_u), "«Copiar diagnóstico» copia el informe"_u);
+        (void) reading;
+        editor.showTab(Tab::live, false);
+
+        // ---- every control is named for screen readers
+        {
+            std::vector<juce::Component*> all;
+            collectComponents(editor, all);
+            int controlsChecked = 0;
+            juce::String unnamed;
+            for (auto* c : all)
+            {
+                const bool isControl = dynamic_cast<juce::Button*>(c) || dynamic_cast<juce::ComboBox*>(c) || dynamic_cast<juce::TextEditor*>(c);
+                const bool isText = dynamic_cast<juce::Label*>(c) || dynamic_cast<juce::GroupComponent*>(c);
+                if (!isControl && !isText) continue;
+                if (dynamic_cast<juce::ComboBox*>(c->getParentComponent()) != nullptr) continue; // JUCE's internal label inside a combo box
+                ++controlsChecked;
+                if (c->getTitle().isEmpty() || (isControl && c->getDescription().isEmpty()))
+                    unnamed << " [" << c->getName() << "/" << typeid(*c).name() << "]";
+            }
+            check(controlsChecked > 30 && unnamed.isEmpty(), "todos los controles tienen nombre y descripción para el lector de pantalla"_u + unnamed);
+        }
+
+        // ---- layout at several window sizes, on every tab
+        const std::pair<int, int> sizes[] = { { 880, 640 }, { 920, 720 }, { 1100, 800 }, { 1600, 1300 } };
+        for (const auto& size : sizes)
+        {
+            editor.setSize(size.first, size.second);
+            for (const auto tab : { Tab::live, Tab::capture, Tab::settings, Tab::help })
+            {
+                editor.showTab(tab, false);
+                checkLayout(editor, juce::String(size.first) + "x" + juce::String(size.second) + ", pestaña "_u + juce::String(static_cast<int>(tab) + 1));
+            }
+        }
+    }
+    pump(300);
+}
+
 }
 
 int main()
 {
+    // Keep every test's log lines out of the real log location.
+    diagnostics::setLogFile(juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                .getChildFile("camilo-tests").getChildFile("registro.log"));
     testLevelAndFrequencyAccuracy();
     testStereoChannels();
     testBandEdgesAndSidelobes();
@@ -1115,7 +1581,13 @@ int main()
     testTimeline();
     testState();
     testEditor();
+    testAdaptiveFftSize();
     testRobustness();
+    testTimelineWindows();
+    testOctaveAmbiguity();
+    testDiagnosticsLog();
+    testDiagnosticsEditor();
+    testInterface();
     testStaleAudioNotice();
     testSpeechService();
     testConcurrency();

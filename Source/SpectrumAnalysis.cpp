@@ -20,7 +20,7 @@ double hannResponse (double offsetInBins)
     return std::sin (x) / (x * (1.0 - offsetInBins * offsetInBins));
 }
 
-bool isMaskedBySidelobe (const float* spectrum, int bin)
+bool isMaskedBySidelobe (const float* spectrum, int lastBin, int bin)
 {
     const auto limit = spectrum[bin] * 10.0f; // 20 dB
     for (int distance = 1; distance <= 5; ++distance)
@@ -34,8 +34,11 @@ bool isMaskedBySidelobe (const float* spectrum, int bin)
 }
 }
 
-SpectralPeak interpolatePeak (const float* spectrum, int bin, double binWidth)
+SpectralPeak interpolatePeak (const SpectrumView& view, int bin)
 {
+    const auto* spectrum = view.data;
+    const auto lastBin = view.lastBin();
+    const auto binWidth = view.binWidth();
     const auto centre = spectrum[bin];
     double offset = 0.0;
     double peakMagnitude = centre;
@@ -60,16 +63,18 @@ SpectralPeak interpolatePeak (const float* spectrum, int bin, double binWidth)
     return { (static_cast<double> (bin) + offset) * binWidth, static_cast<float> (peakMagnitude), true };
 }
 
-SpectralPeak findBandPeak (const float* spectrum, double sampleRate, double lowHz, double highHz)
+SpectralPeak findBandPeak (const SpectrumView& view, double lowHz, double highHz)
 {
-    if (sampleRate <= 0.0)
+    if (! view.isValid())
         return {};
 
-    const auto effectiveHigh = std::min (highHz, sampleRate * 0.5);
+    const auto* spectrum = view.data;
+    const auto lastBin = view.lastBin();
+    const auto effectiveHigh = std::min (highHz, view.sampleRate * 0.5);
     if (effectiveHigh <= lowHz)
         return {};
 
-    const auto binWidth = binWidthFor (sampleRate);
+    const auto binWidth = view.binWidth();
     const auto first = juce::jlimit (1, lastBin, static_cast<int> (std::ceil (lowHz / binWidth)));
     const auto last  = juce::jlimit (1, lastBin, static_cast<int> (std::floor (effectiveHigh / binWidth)));
 
@@ -83,7 +88,7 @@ SpectralPeak findBandPeak (const float* spectrum, double sampleRate, double lowH
             continue;
 
         const auto right = bin < lastBin ? spectrum[bin + 1] : 0.0f;
-        if (centre < spectrum[bin - 1] || centre <= right || isMaskedBySidelobe (spectrum, bin))
+        if (centre < spectrum[bin - 1] || centre <= right || isMaskedBySidelobe (spectrum, lastBin, bin))
             continue;
 
         bestMagnitude = centre;
@@ -93,16 +98,18 @@ SpectralPeak findBandPeak (const float* spectrum, double sampleRate, double lowH
     if (bestBin < 0)
         return {};
 
-    return interpolatePeak (spectrum, bestBin, binWidth);
+    return interpolatePeak (view, bestBin);
 }
 
-std::array<SpectralPeak, 10> findTopPeaks (const float* spectrum, double sampleRate)
+std::array<SpectralPeak, 10> findTopPeaks (const SpectrumView& view)
 {
     std::array<SpectralPeak, 10> result {};
-    if (sampleRate <= 0.0)
+    if (! view.isValid())
         return result;
 
-    const auto binWidth = binWidthFor (sampleRate);
+    const auto* spectrum = view.data;
+    const auto lastBin = view.lastBin();
+    const auto binWidth = view.binWidth();
     const auto firstBin = std::max (2, static_cast<int> (std::ceil (lowestAnalysisHz / binWidth)));
 
     std::vector<SpectralPeak> candidates;
@@ -112,10 +119,10 @@ std::array<SpectralPeak, 10> findTopPeaks (const float* spectrum, double sampleR
     {
         const auto centre = spectrum[bin];
         if (centre < silenceFloor || centre < spectrum[bin - 1] || centre <= spectrum[bin + 1]
-            || isMaskedBySidelobe (spectrum, bin))
+            || isMaskedBySidelobe (spectrum, lastBin, bin))
             continue;
 
-        candidates.push_back (interpolatePeak (spectrum, bin, binWidth));
+        candidates.push_back (interpolatePeak (view, bin));
     }
 
     if (candidates.empty())
@@ -150,12 +157,14 @@ std::array<SpectralPeak, 10> findTopPeaks (const float* spectrum, double sampleR
     return result;
 }
 
-float magnitudeAtFrequency (const float* spectrum, double sampleRate, double frequency)
+float magnitudeAtFrequency (const SpectrumView& view, double frequency)
 {
-    if (sampleRate <= 0.0 || frequency <= 0.0)
+    if (! view.isValid() || frequency <= 0.0)
         return 0.0f;
 
-    const auto position = frequency / binWidthFor (sampleRate);
+    const auto* spectrum = view.data;
+    const auto lastBin = view.lastBin();
+    const auto position = frequency / view.binWidth();
     const auto nearest = juce::jlimit (1, lastBin - 1, static_cast<int> (std::lround (position)));
     const auto x = position - static_cast<double> (nearest);
 
@@ -167,17 +176,21 @@ float magnitudeAtFrequency (const float* spectrum, double sampleRate, double fre
     return static_cast<float> (std::exp (logMagnitude));
 }
 
-FundamentalEstimate estimateFundamental (const float* spectrum, double sampleRate)
+FundamentalEstimate estimateFundamental (const SpectrumView& view)
 {
     FundamentalEstimate result;
-    if (sampleRate <= 0.0)
+    if (! view.isValid())
         return result;
+
+    const auto* spectrum = view.data;
+    const auto lastBin = view.lastBin();
+    const auto sampleRate = view.sampleRate;
 
     constexpr double minFundamental = 40.0;
     constexpr double maxFundamental = 1500.0;
     constexpr int maxHarmonics = 10;
 
-    const auto binWidth = binWidthFor (sampleRate);
+    const auto binWidth = view.binWidth();
     const auto nyquist = sampleRate * 0.5;
     const auto peakFirstBin = juce::jlimit (2, lastBin - 2, static_cast<int> (std::ceil (minFundamental * 0.5 / binWidth)));
     const auto peakLastBin  = juce::jlimit (peakFirstBin + 1, lastBin - 1,
@@ -207,8 +220,8 @@ FundamentalEstimate estimateFundamental (const float* spectrum, double sampleRat
     {
         const auto centre = spectrum[bin];
         if (centre >= threshold && centre >= spectrum[bin - 1] && centre > spectrum[bin + 1]
-            && ! isMaskedBySidelobe (spectrum, bin))
-            peaks.push_back (interpolatePeak (spectrum, bin, binWidth));
+            && ! isMaskedBySidelobe (spectrum, lastBin, bin))
+            peaks.push_back (interpolatePeak (view, bin));
     }
 
     if (peaks.empty())
@@ -272,6 +285,7 @@ FundamentalEstimate estimateFundamental (const float* spectrum, double sampleRat
         return candidate;
     };
 
+    std::vector<Candidate> candidates;
     Candidate best;
     const auto strongestPeaks = std::min<size_t> (peaks.size(), 12);
     for (size_t i = 0; i < strongestPeaks; ++i)
@@ -283,6 +297,7 @@ FundamentalEstimate estimateFundamental (const float* spectrum, double sampleRat
                 continue;
 
             const auto candidate = evaluate (f0);
+            candidates.push_back (candidate);
             if (candidate.score > best.score * 1.02
                 || (candidate.score >= best.score * 0.98 && best.frequency > 0.0
                     && candidate.frequency < best.frequency))
@@ -293,12 +308,30 @@ FundamentalEstimate estimateFundamental (const float* spectrum, double sampleRat
     if (best.score < 0.15 || (! best.fundamentalPresent && best.hits < 3))
         return result;
 
+    // Octave ambiguity: a candidate one octave above or below that is nearly as
+    // good (within 15 %) means the spectrum alone cannot decide between them.
+    double alternative = 0.0;
+    double alternativeScore = 0.0;
+    for (const auto& candidate : candidates)
+    {
+        if (candidate.score < best.score * 0.85 || candidate.score > best.score * 1.02)
+            continue;
+        const auto ratio = candidate.frequency / best.frequency;
+        const auto nearOctave = std::abs (ratio - 2.0) < 0.03 || std::abs (ratio - 0.5) < 0.015;
+        if (nearOctave && candidate.score > alternativeScore)
+        {
+            alternative = candidate.frequency;
+            alternativeScore = candidate.score;
+        }
+    }
+
     result.frequency = best.frequency;
     result.fundamentalMagnitude = best.fundamentalMagnitude;
     result.score = best.score;
     result.harmonicsFound = best.hits;
     result.harmonicsExpected = best.expected;
     result.fundamentalPresent = best.fundamentalPresent;
+    result.alternativeFrequency = alternative;
     result.valid = true;
     return result;
 }

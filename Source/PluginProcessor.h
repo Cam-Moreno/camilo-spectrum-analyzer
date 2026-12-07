@@ -3,6 +3,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include "SpectrumAnalyser.h"
 #include "SpectrumAnalysis.h"
 
 class CamiloSpectrumAnalyzerAudioProcessor final : public juce::AudioProcessor
@@ -31,14 +32,26 @@ public:
     void setStateInformation(const void*, int) override;
     bool isBusesLayoutSupported(const BusesLayout&) const override;
 
-    static constexpr int fftOrder = analysis::fftOrder;
-    static constexpr int fftSize = analysis::fftSize;
-    static constexpr int hopSize = fftSize / 4;
-    static constexpr int spectrumBins = analysis::spectrumBins;
+    // The analysis FFT adapts to the sample rate so that the bin width stays near
+    // 1.4 Hz: 32768 points at 44.1/48 kHz, 65536 at 88.2/96 kHz, and so on.
+    static constexpr int minimumFftOrder = 12;
+    static constexpr int maximumFftOrder = 18;
+    static constexpr int maximumSpectrumBins = (1 << (maximumFftOrder - 1)) + 1;
+    static int chooseFftOrder(double sampleRate) noexcept;
+    static int fftSizeFor(double sampleRate) noexcept { return 1 << chooseFftOrder(sampleRate); }
+    // FFT order giving a window of about `seconds` at this sample rate.
+    static int fftOrderForDuration(double sampleRate, double seconds) noexcept;
+
+    int getFftOrder() const noexcept { return currentFftOrder.load(std::memory_order_relaxed); }
+    int getFftSize() const noexcept { return 1 << getFftOrder(); }
+    int getHopSize() const noexcept { return getFftSize() / 4; }
+    int getSpectrumBins() const noexcept { return getFftSize() / 2 + 1; }
+
     static constexpr size_t frequencyBandCount = 6;
     static constexpr std::array<double, frequencyBandCount> frequencyBandEdges
         { 20.0, 60.0, 250.0, 500.0, 2000.0, 6000.0 };
 
+    // Live and history spectra hold linear peak amplitudes (1.0 = 0 dBFS).
     float getMagnitude(int bin) const noexcept;
     float getHistoryAverageMagnitude(int bin) const noexcept;
     float getHistoryMaximumMagnitude(int bin) const noexcept;
@@ -51,10 +64,11 @@ public:
         int numerator = 4;
         int denominator = 4;
         double bpm = 0.0;
+        int windowMilliseconds = 0; // length of the analysis window behind this point
         std::array<double, frequencyBandCount> frequencies {};
         std::array<float, frequencyBandCount> magnitudes {};
     };
-    static constexpr int maxTimelinePoints = 2048;
+    static constexpr int maxTimelinePoints = 8192;
     int getTimelinePointCount() const noexcept;
     bool getTimelinePoint(int chronologicalIndex, TimelinePoint& destination) const noexcept;
     void setTimelineResolutionPercent(int percent) noexcept;
@@ -62,6 +76,16 @@ public:
     {
         return timelineResolutionPercent.load(std::memory_order_relaxed);
     }
+
+    // Window behind the timeline readings: 0 = same long window as the live analysis
+    // (best frequency detail), 1 = balanced (about 186 ms), 2 = time detail (about 93 ms).
+    enum TimelineWindow { frequencyDetail = 0, balanced = 1, timeDetail = 2 };
+    void setTimelineWindow(int window) noexcept;
+    int getTimelineWindow() const noexcept { return timelineWindow.load(std::memory_order_relaxed); }
+    // Window length in milliseconds and frequency step in hertz for a timeline window choice.
+    double getTimelineWindowMilliseconds(int window) const noexcept;
+    double getTimelineBinWidth(int window) const noexcept;
+
     std::uint64_t getHistoryFrameCount() const noexcept { return historyFrameCount.load(std::memory_order_relaxed); }
     bool isHistoryRecording() const noexcept { return historyRecording.load(std::memory_order_relaxed); }
     void startHistoryCapture() noexcept;
@@ -69,12 +93,17 @@ public:
     void clearHistory() noexcept;
     double getSampleRateForDisplay() const noexcept { return currentSampleRate.load(std::memory_order_relaxed); }
 
-    // Health information for the editor.
+    // Health information for the editor and the diagnostic report.
     std::uint64_t getBlockCount() const noexcept { return blockCount.load(std::memory_order_relaxed); }
     // Seconds since the last audio block reached the plugin (infinity if none yet).
     double getSecondsSinceLastBlock() const noexcept;
     // Input samples that were NaN, infinite or absurdly large and were replaced.
     std::uint64_t getSanitisedSampleCount() const noexcept { return sanitisedSampleCount.load(std::memory_order_relaxed); }
+    // Blocks in which the host sent unusable musical position data (NaN, infinity, ...).
+    std::uint64_t getInvalidHostDataCount() const noexcept { return invalidHostDataCount.load(std::memory_order_relaxed); }
+    int getLastBlockSize() const noexcept { return lastBlockSize.load(std::memory_order_relaxed); }
+    // True when the last block came with a usable PPQ position and tempo.
+    bool isMusicalPositionAvailable() const noexcept { return musicalPositionAvailable.load(std::memory_order_relaxed); }
 
     // Settings saved with the project.
     void setCustomFrequency(double hertz) noexcept { customFrequency.store(hertz, std::memory_order_relaxed); }
@@ -84,44 +113,51 @@ public:
     int getMiddleCOctave() const noexcept { return middleCOctave.load(std::memory_order_relaxed); }
 
 private:
-    void analyseFrame(double ppqPosition, int barNumber, double barStartPpq,
-                      int numerator, int denominator, double bpm,
-                      bool musicalPositionValid) noexcept;
+    struct HostPosition
+    {
+        bool valid = false; // usable PPQ and tempo
+        double blockPpq = 0.0, barStartPpq = 0.0, bpm = 0.0;
+        int barNumber = 1, numerator = 4, denominator = 4;
+    };
+
+    void publishLiveFrame() noexcept;
+    void recordTimelinePoint(const analysis::SpectrumView& spectrum, int windowMilliseconds,
+                             double ppqPosition, const HostPosition& host) noexcept;
     void storeTimelinePoint(const TimelinePoint& point, bool append) noexcept;
     // Zeroes the accumulated data (not the recording flag). Called from the UI
     // thread and again by the audio thread at the next block, so a clear that
     // races with a frame being accumulated cannot leave stale data behind.
     void resetHistoryData() noexcept;
 
-    juce::dsp::FFT fft { fftOrder };
-    // normalise = false keeps the Hann coherent gain at 0.5, which magnitudeToAmplitude() assumes.
-    juce::dsp::WindowingFunction<float> window { fftSize, juce::dsp::WindowingFunction<float>::hann, false };
-    std::array<float, fftSize> leftFifo {};
-    std::array<float, fftSize> rightFifo {};
-    std::array<float, fftSize * 2> fftData {};
-    // Both channels go through one complex FFT (left as the real part, right as the imaginary part).
-    std::array<juce::dsp::Complex<float>, fftSize> packedInput {};
-    std::array<juce::dsp::Complex<float>, fftSize> packedOutput {};
-    std::array<float, spectrumBins> averagedSpectrum {};
-    std::array<std::atomic<float>, spectrumBins> magnitudes {};
-    std::array<std::atomic<float>, spectrumBins> historySums {};
-    std::array<std::atomic<float>, spectrumBins> historyMaximums {};
+    // Audio-thread state (allocated in prepareToPlay, never while processing).
+    SpectrumAnalyser liveAnalyser;
+    std::array<SpectrumAnalyser, 2> timelineAnalysers; // [0] balanced, [1] time detail
+    int activeTimelineWindow = 0;
+
+    // Shared with the UI thread. Sized for the largest FFT so they never reallocate.
+    std::array<std::atomic<float>, maximumSpectrumBins> magnitudes {};
+    std::array<std::atomic<float>, maximumSpectrumBins> historySums {};
+    std::array<std::atomic<float>, maximumSpectrumBins> historyMaximums {};
     std::atomic<std::uint64_t> historyFrameCount { 0 };
     std::atomic<bool> historyRecording { false };
     std::atomic<bool> historyClearPending { false };
-    int fifoIndex = 0;
+    std::atomic<int> currentFftOrder { 15 };
     std::atomic<double> currentSampleRate { 44100.0 };
     std::atomic<double> customFrequency { 1000.0 };
     std::atomic<int> middleCOctave { 4 };
     std::atomic<std::uint64_t> blockCount { 0 };
     std::atomic<double> lastBlockMilliseconds { 0.0 };
     std::atomic<std::uint64_t> sanitisedSampleCount { 0 };
+    std::atomic<std::uint64_t> invalidHostDataCount { 0 };
+    std::atomic<int> lastBlockSize { 0 };
+    std::atomic<bool> musicalPositionAvailable { false };
+    std::atomic<int> timelineWindow { 1 };
 
     struct AtomicTimelinePoint
     {
         std::atomic<std::uint64_t> stamp { 0 };
         std::atomic<int> bar { 0 }, beat { 0 }, percent { 0 };
-        std::atomic<int> numerator { 4 }, denominator { 4 };
+        std::atomic<int> numerator { 4 }, denominator { 4 }, windowMilliseconds { 0 };
         std::atomic<double> bpm { 0.0 };
         std::array<std::atomic<double>, frequencyBandCount> frequencies {};
         std::array<std::atomic<float>, frequencyBandCount> magnitudes {};
