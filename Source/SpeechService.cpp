@@ -53,6 +53,12 @@ public:
         return speakText(message.toWideCharPointer()) == 0 ? Result::ok : Result::failed;
     }
 
+    void cancel() override
+    {
+        if (load() && cancelSpeech != nullptr && testIfRunning() == 0)
+            cancelSpeech();
+    }
+
 private:
     using TestIfRunningFunction = long (__cdecl*)();
     using CancelSpeechFunction = long (__cdecl*)();
@@ -139,6 +145,7 @@ struct SpeechService::State
     std::condition_variable exited;
     juce::String pending;
     bool hasPending = false;
+    bool cancelRequested = false;
     bool stopRequested = false;
     bool finished = false;
 };
@@ -177,6 +184,17 @@ SpeechService::~SpeechService()
     }
 }
 
+void SpeechService::cancel()
+{
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->pending = {};
+        state->hasPending = false;
+        state->cancelRequested = true;
+    }
+    state->wake.notify_one();
+}
+
 void SpeechService::say(const juce::String& message)
 {
     {
@@ -196,9 +214,17 @@ void runWorker(const std::shared_ptr<SpeechService::State>& state)
         juce::String message;
         {
             std::unique_lock<std::mutex> lock(state->mutex);
-            state->wake.wait(lock, [&] { return state->hasPending || state->stopRequested; });
+            state->wake.wait(lock, [&] { return state->hasPending || state->cancelRequested || state->stopRequested; });
             if (state->stopRequested)
                 break;
+
+            if (state->cancelRequested)
+            {
+                state->cancelRequested = false;
+                lock.unlock();
+                state->backend->cancel();
+                continue;
+            }
 
             message = state->pending;
             state->pending = {};

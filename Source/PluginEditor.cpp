@@ -1,6 +1,8 @@
 #include "PluginEditor.h"
 #include "DiagnosticLog.h"
+#include "Reports.h"
 #include <cmath>
+#include <algorithm>
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -99,9 +101,10 @@ juce::String frequencyToText(double frequency)
 //==============================================================================
 bool ResultTextEditor::keyPressed(const juce::KeyPress& key)
 {
-    const auto modifiers = key.getModifiers();
-    if (modifiers.isCtrlDown() && modifiers.isAltDown())
+    if (isShortcut && isShortcut(key))
         return false; // plugin-wide shortcut
+
+    const auto modifiers = key.getModifiers();
 
     const auto code = key.getKeyCode();
     if (code == juce::KeyPress::backspaceKey || code == juce::KeyPress::deleteKey)
@@ -137,33 +140,20 @@ void ResultTextEditor::performPopupMenuAction(int menuItemID)
 //==============================================================================
 namespace
 {
-constexpr juce::uint32 colourBackground = 0xff1b1f24;
-constexpr juce::uint32 colourOutline    = 0xff4b5a6b;
-constexpr juce::uint32 colourAccent     = 0xff2f6fb5;
-constexpr juce::uint32 colourButton     = 0xff2c3540;
-constexpr juce::uint32 colourText       = 0xffe6edf3;
-constexpr juce::uint32 colourMuted      = 0xffb8c7d8;
-
-void styleButton(juce::TextButton& button, bool primary = false)
+struct Palette
 {
-    button.setColour(juce::TextButton::buttonColourId, juce::Colour(primary ? colourAccent : colourButton));
-    button.setColour(juce::TextButton::buttonOnColourId, juce::Colour(colourAccent));
-    button.setColour(juce::TextButton::textColourOffId, juce::Colour(colourText));
-    button.setColour(juce::TextButton::textColourOnId, juce::Colours::white);
+    juce::uint32 background, outline, accent, accentText, button, text, muted, field;
+};
+const Palette normalPalette       { 0xff1b1f24, 0xff4b5a6b, 0xff2f6fb5, 0xffffffff, 0xff2c3540, 0xffe6edf3, 0xffb8c7d8, 0xff14181d };
+const Palette highContrastPalette { 0xff000000, 0xffffffff, 0xffffd400, 0xff000000, 0xff1a1a1a, 0xffffffff, 0xffffffff, 0xff000000 };
+
+void styleButton(const Palette& p, juce::TextButton& button, bool primary)
+{
+    button.setColour(juce::TextButton::buttonColourId, juce::Colour(primary ? p.accent : p.button));
+    button.setColour(juce::TextButton::buttonOnColourId, juce::Colour(p.accent));
+    button.setColour(juce::TextButton::textColourOffId, juce::Colour(primary ? p.accentText : p.text));
+    button.setColour(juce::TextButton::textColourOnId, juce::Colour(p.accentText));
     button.setHasFocusOutline(true);
-}
-
-void styleGroup(juce::GroupComponent& group)
-{
-    group.setColour(juce::GroupComponent::outlineColourId, juce::Colour(colourOutline));
-    group.setColour(juce::GroupComponent::textColourId, juce::Colour(colourText));
-    group.setTitle(group.getText()); // screen readers announce the group by its title
-}
-
-void styleLabel(juce::Label& label, bool muted = false)
-{
-    label.setColour(juce::Label::textColourId, juce::Colour(muted ? colourMuted : colourText));
-    label.setMinimumHorizontalScale(1.0f); // wrap long text instead of squeezing it
 }
 
 juce::Rectangle<int> takeRow(juce::Rectangle<int>& area, int height, int gapAfter = 0)
@@ -174,15 +164,131 @@ juce::Rectangle<int> takeRow(juce::Rectangle<int>& area, int height, int gapAfte
 }
 
 const char* tabNames[] = { "En vivo", "Captura", "Ajustes", "Ayuda" };
+
+// "menos 12 decibelios": decibels as words, so the voice reads them naturally.
+juce::String decibelWords(float amplitude)
+{
+    const auto db = juce::roundToInt(analysis::magnitudeToDb(amplitude));
+    return (db < 0 ? "menos " + juce::String(-db) : juce::String(db)) + " decibelios";
 }
 
+// ----------------------------------------------------------------- timeline
+using TimelinePoint = CamiloSpectrumAnalyzerAudioProcessor::TimelinePoint;
+using Level = CamiloSpectrumAnalyzerAudioProcessorEditor::TimelineLevel;
+
+// Every point of the timeline in chronological order. A point that could not be read
+// (it was being rewritten) keeps its place with bar = -1, so indices stay aligned.
+std::vector<TimelinePoint> loadTimeline(const Processor& processor)
+{
+    std::vector<TimelinePoint> points;
+    const auto count = processor.getTimelinePointCount();
+    points.reserve(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i)
+    {
+        TimelinePoint point;
+        if (!processor.getTimelinePoint(i, point))
+            point.bar = -1;
+        points.push_back(point);
+    }
+    return points;
+}
+
+int groupKey(const TimelinePoint& point, int index, Level level)
+{
+    return level == Level::point ? index : level == Level::beat ? point.bar * 1000 + point.beat : point.bar;
+}
+
+int groupStart(const std::vector<TimelinePoint>& points, int index, Level level)
+{
+    if (level == Level::point || index <= 0)
+        return juce::jmax(0, index);
+    const auto key = groupKey(points[static_cast<size_t>(index)], index, level);
+    while (index > 0 && groupKey(points[static_cast<size_t>(index - 1)], index - 1, level) == key)
+        --index;
+    return index;
+}
+
+int groupEnd(const std::vector<TimelinePoint>& points, int index, Level level)
+{
+    const auto last = static_cast<int>(points.size()) - 1;
+    if (level == Level::point || index >= last)
+        return juce::jmin(last, index);
+    const auto key = groupKey(points[static_cast<size_t>(index)], index, level);
+    while (index < last && groupKey(points[static_cast<size_t>(index + 1)], index + 1, level) == key)
+        ++index;
+    return index;
+}
+
+struct BandBest
+{
+    double frequency = 0.0;
+    float magnitude = 0.0f;
+    int beat = 0;
+    int percent = 0;
+    bool valid = false;
+};
+
+struct GroupSummary
+{
+    int first = 0, last = 0, readings = 0;
+    int bar = 0, firstBeat = 0, lastBeat = 0, numerator = 4, denominator = 4, windowMilliseconds = 0;
+    double bpm = 0.0;
+    std::array<BandBest, Processor::frequencyBandCount> bands {};
+    int strongestBand = -1;
+};
+
+GroupSummary summarise(const std::vector<TimelinePoint>& points, int index, Level level)
+{
+    GroupSummary summary;
+    summary.first = groupStart(points, index, level);
+    summary.last = groupEnd(points, index, level);
+    summary.firstBeat = std::numeric_limits<int>::max();
+    for (int i = summary.first; i <= summary.last; ++i)
+    {
+        const auto& point = points[static_cast<size_t>(i)];
+        if (point.bar < 0)
+            continue;
+        ++summary.readings;
+        summary.bar = point.bar;
+        summary.numerator = point.numerator;
+        summary.denominator = point.denominator;
+        summary.bpm = point.bpm;
+        summary.windowMilliseconds = point.windowMilliseconds;
+        summary.firstBeat = juce::jmin(summary.firstBeat, point.beat);
+        summary.lastBeat = juce::jmax(summary.lastBeat, point.beat);
+        for (size_t band = 0; band < Processor::frequencyBandCount; ++band)
+            if (point.frequencies[band] > 0.0 && point.magnitudes[band] > summary.bands[band].magnitude)
+                summary.bands[band] = { point.frequencies[band], point.magnitudes[band], point.beat, point.percent, true };
+    }
+    if (summary.readings == 0)
+        summary.firstBeat = 0;
+
+    float strongest = 0.0f;
+    for (size_t band = 0; band < Processor::frequencyBandCount; ++band)
+        if (summary.bands[band].valid && summary.bands[band].magnitude > strongest)
+        {
+            strongest = summary.bands[band].magnitude;
+            summary.strongestBand = static_cast<int>(band);
+        }
+    return summary;
+}
+
+juce::String levelName(Level level)
+{
+    return level == Level::point ? "porción"_u : level == Level::beat ? "pulso" : "compás"_u;
+}
+
+}
+
+//==============================================================================
 CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessorEditor(
     CamiloSpectrumAnalyzerAudioProcessor& owner, std::unique_ptr<SpeechBackend> speechBackend)
     : AudioProcessorEditor(&owner), audioProcessor(owner)
 {
+    setLookAndFeel(&lookAndFeel);
     setResizable(true, true);
-    setResizeLimits(880, 640, 1600, 1300);
-    setSize(920, 720);
+    setResizeLimits(880, 740, 1600, 1400);
+    setSize(920, 820);
     setWantsKeyboardFocus(true);
     addKeyListener(this);
 
@@ -194,10 +300,17 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::CamiloSpectrumAnalyzerAudioProcessor
     buildHelpPage();
     buildResultArea();
 
+    for (auto* field : { &frequencyInput, &goToBarInput })
+        field->isShortcut = [this](const juce::KeyPress& key) { return shortcuts::find(key, shortcutProfile()) != nullptr; };
+    for (auto* box : { &helpText, &result })
+        box->isShortcut = [this](const juce::KeyPress& key) { return shortcuts::find(key, shortcutProfile()) != nullptr; };
+
     speech = std::make_unique<SpeechService>(std::move(speechBackend),
                                              [this](SpeechBackend::Result outcome) { onSpeechResult(outcome); });
 
-    showTab(Tab::live, false);
+    refreshShortcutTexts();
+    applyAppearance();
+    showTab(static_cast<Tab>(audioProcessor.getLastTab()), false);
     refreshStatus();
     diagnostics::log("Editor abierto"_u);
     startTimer(500);
@@ -207,19 +320,63 @@ CamiloSpectrumAnalyzerAudioProcessorEditor::~CamiloSpectrumAnalyzerAudioProcesso
 {
     stopTimer();
     diagnostics::log("Editor cerrado"_u);
+    setLookAndFeel(nullptr);
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::visibilityChanged()
+{
+    // The first time the window appears, put the keyboard focus on the current tab,
+    // so the screen reader starts from a predictable place.
+    if (!initialFocusDone && isShowing())
+    {
+        initialFocusDone = true;
+        juce::Component::SafePointer<CamiloSpectrumAnalyzerAudioProcessorEditor> safeThis(this);
+        juce::MessageManager::callAsync([safeThis]
+        {
+            if (auto* editor = safeThis.getComponent())
+                editor->tabButtons[static_cast<size_t>(editor->currentTab)].grabKeyboardFocus();
+        });
+    }
+}
+
+juce::String CamiloSpectrumAnalyzerAudioProcessorEditor::withShortcut(const juce::String& description, shortcuts::Action action) const
+{
+    const auto profile = shortcutProfile();
+    for (const auto& entry : shortcuts::all())
+        if (entry.action == action)
+        {
+            const juce::String spokenModifiers = profile == 1 ? "Control más Alt más Mayúscula más "_u
+                                               : profile == 2 ? "Control más Mayúscula más "_u
+                                                              : "Control más Alt más "_u;
+            return description + " Atajo: "_u + spokenModifiers + entry.keyName + "."_u;
+        }
+    return description;
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::refreshShortcutTexts()
+{
+    for (const auto& updater : shortcutTextUpdaters)
+        updater();
+    refreshHelpText();
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::refreshHelpText()
+{
+    const auto text = shortcuts::makeHelpText(shortcutProfile());
+    if (helpText.getText() != text)
+        helpText.setText(text, juce::dontSendNotification);
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::buildHeader()
 {
     heading.setText("Camilo Spectrum Analyzer", juce::dontSendNotification);
     heading.setFont(juce::Font(juce::FontOptions(22.0f, juce::Font::bold)));
-    heading.setColour(juce::Label::textColourId, juce::Colour(colourText));
     heading.setTitle("Nombre del complemento");
     heading.setDescription("Analizador de espectro con lectura directa mediante NVDA."_u);
     addAndMakeVisible(heading);
 
-    styleLabel(statusBar, true);
     statusBar.setFont(juce::Font(juce::FontOptions(14.0f)));
+    statusBar.setMinimumHorizontalScale(1.0f);
     statusBar.setTitle("Estado general"_u);
     statusBar.setDescription("Resume si llega audio, la frecuencia de muestreo, la captura y el estado de NVDA. Se actualiza sola."_u);
     addAndMakeVisible(statusBar);
@@ -231,14 +388,31 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::buildTabs()
     {
         auto& button = tabButtons[i];
         const auto name = juce::String(tabNames[i]);
+        const auto number = juce::String(static_cast<int>(i) + 1);
         button.setButtonText(name);
         button.setRadioGroupId(1001);
         button.setClickingTogglesState(true);
         button.setTitle("Pestaña "_u + name);
-        button.setDescription("Pestaña "_u + juce::String(static_cast<int>(i) + 1) + " de 4. Atajo: Control más Alt más "_u
-                              + juce::String(static_cast<int>(i) + 1) + "."_u);
+        const auto action = static_cast<shortcuts::Action>(static_cast<int>(shortcuts::Action::tabLive) + static_cast<int>(i));
+        shortcutTextUpdaters.push_back([this, &button, number, action]
+        {
+            button.setDescription(withShortcut("Pestaña "_u + number + " de 4. Con el foco aquí, las flechas izquierda y derecha cambian de pestaña."_u, action));
+        });
         button.onClick = [this, i] { showTab(static_cast<Tab>(i)); };
-        styleButton(button);
+        button.onKey = [this, i](const juce::KeyPress& key)
+        {
+            if (key.getModifiers().isAnyModifierKeyDown())
+                return false;
+            int target = -1;
+            if (key.isKeyCode(juce::KeyPress::leftKey))       target = (static_cast<int>(i) + 3) % 4;
+            else if (key.isKeyCode(juce::KeyPress::rightKey)) target = (static_cast<int>(i) + 1) % 4;
+            else if (key.isKeyCode(juce::KeyPress::homeKey))  target = 0;
+            else if (key.isKeyCode(juce::KeyPress::endKey))   target = 3;
+            if (target < 0)
+                return false;
+            showTab(static_cast<Tab>(target)); // also moves the focus to that tab
+            return true;
+        };
         addAndMakeVisible(button);
     }
 }
@@ -251,31 +425,35 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::buildLivePage()
         pages[static_cast<size_t>(Tab::live)].push_back(&component);
     };
     const auto configure = [&](juce::TextButton& button, const juce::String& title, const juce::String& description,
-                               std::function<void()> callback, bool primary = false)
+                               std::function<void()> callback, shortcuts::Action* action = nullptr)
     {
         button.setTitle(title);
-        button.setDescription(description);
         button.onClick = std::move(callback);
-        styleButton(button, primary);
+        if (action != nullptr)
+        {
+            const auto act = *action;
+            shortcutTextUpdaters.push_back([this, &button, description, act] { button.setDescription(withShortcut(description, act)); });
+        }
+        else
+            button.setDescription(description);
         add(button);
     };
+    shortcuts::Action summaryAction = shortcuts::Action::liveSummary, peaksAction = shortcuts::Action::liveTopPeaks,
+                      noteAction = shortcuts::Action::fundamentalNote;
 
-    styleGroup(liveReportsGroup);
-    styleGroup(liveQueriesGroup);
     add(liveReportsGroup);
     add(liveQueriesGroup);
 
     configure(fullButton, "Resumen completo"_u,
-        "Lee el pico dominante de cada una de las seis bandas de frecuencia. Atajo: Control más Alt más R."_u,
-        [this] { readFullReport(); }, true);
+        "Lee el pico dominante de cada una de las seis bandas de frecuencia."_u,
+        [this] { readFullReport(); }, &summaryAction);
     configure(peaksButton, "Diez picos"_u,
-        "Lee los diez picos más destacados del espectro actual. Atajo: Control más Alt más P."_u,
-        [this] { readTopPeaksList(); });
+        "Lee los diez picos más destacados del espectro actual."_u,
+        [this] { readTopPeaksList(); }, &peaksAction);
     configure(fundamentalButton, "Nota fundamental"_u,
-        "Estima la nota fundamental a partir de la serie de armónicos. Atajo: Control más Alt más N."_u,
-        [this] { readFundamentalNote(); });
+        "Estima la nota fundamental a partir de la serie de armónicos."_u,
+        [this] { readFundamentalNote(); }, &noteAction);
 
-    styleLabel(bandLabel);
     bandLabel.setTitle("Selector de banda de frecuencia");
     bandLabel.setDescription("Selecciona una de las seis bandas del espectro para consultar su pico dominante.");
     add(bandLabel);
@@ -293,7 +471,6 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::buildLivePage()
         "Lee el pico dominante de la banda elegida en el selector.",
         [this] { readSelectedBand(); });
 
-    styleLabel(frequencyLabel);
     frequencyLabel.setTitle("Campo de frecuencia");
     frequencyLabel.setDescription("Etiqueta del campo donde se introduce la frecuencia que se desea consultar, en hercios.");
     add(frequencyLabel);
@@ -301,7 +478,10 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::buildLivePage()
                            juce::dontSendNotification);
     frequencyInput.setInputRestrictions(12, "0123456789.,");
     frequencyInput.setTitle("Frecuencia en hercios");
-    frequencyInput.setDescription("Escribe una frecuencia en hercios, por ejemplo 1000, y pulsa Enter. Atajo para llegar aquí: Control más Alt más F."_u);
+    shortcutTextUpdaters.push_back([this]
+    {
+        frequencyInput.setDescription(withShortcut("Escribe una frecuencia en hercios, por ejemplo 1000, y pulsa Enter."_u, shortcuts::Action::focusFrequency));
+    });
     frequencyInput.onReturnKey = [this] { readCustomFrequency(); };
     frequencyInput.setHasFocusOutline(true);
     add(frequencyInput);
@@ -318,68 +498,67 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::buildCapturePage()
         pages[static_cast<size_t>(Tab::capture)].push_back(&component);
     };
     const auto configure = [&](juce::TextButton& button, const juce::String& title, const juce::String& description,
-                               std::function<void()> callback, bool primary = false)
+                               std::function<void()> callback, shortcuts::Action action)
     {
         button.setTitle(title);
-        button.setDescription(description);
         button.onClick = std::move(callback);
-        styleButton(button, primary);
+        shortcutTextUpdaters.push_back([this, &button, description, action] { button.setDescription(withShortcut(description, action)); });
         add(button);
     };
 
     for (auto* group : { &captureGroup, &captureResultsGroup, &timelineGroup })
-    {
-        styleGroup(*group);
         add(*group);
-    }
 
-    styleLabel(captureStateLabel, true);
     captureStateLabel.setJustificationType(juce::Justification::topLeft);
     captureStateLabel.setTitle("Estado de la captura"_u);
     captureStateLabel.setDescription("Indica si la captura está activa, cuántas ventanas y posiciones musicales lleva."_u);
     add(captureStateLabel);
     configure(captureToggleButton, "Iniciar captura"_u,
-        "Inicia una captura nueva (borra la anterior) o detiene la que está activa. Al detenerla se lee el informe. Atajo: Control más Alt más Espacio."_u,
-        [this] { toggleCapture(); }, true);
+        "Inicia una captura nueva (borra la anterior) o detiene la que está activa. Al detenerla se lee el informe."_u,
+        [this] { toggleCapture(); }, shortcuts::Action::toggleCapture);
     configure(clearHistoryButton, "Borrar captura"_u,
-        "Borra los datos acumulados y detiene la captura. Atajo: Control más Alt más B."_u,
-        [this] { clearHistory(); });
+        "Borra los datos acumulados y detiene la captura."_u,
+        [this] { clearHistory(); }, shortcuts::Action::clearHistory);
 
     configure(historyReportButton, "Informe de la captura"_u,
-        "Lee los picos del promedio y los máximos registrados en cada banda. Atajo: Control más Alt más H."_u,
-        [this] { readHistoryReport(); });
+        "Lee los picos del promedio y los máximos registrados en cada banda."_u,
+        [this] { readHistoryReport(); }, shortcuts::Action::historyReport);
     configure(historyPeaksButton, "Picos de la captura"_u,
-        "Lee los diez picos más fuertes registrados durante la captura. Atajo: Control más Alt más Mayúscula más P."_u,
-        [this] { readHistoryPeaks(); });
+        "Lee los diez picos más fuertes registrados durante la captura."_u,
+        [this] { readHistoryPeaks(); }, shortcuts::Action::historyPeaks);
 
-    styleLabel(timelinePositionLabel, true);
     timelinePositionLabel.setJustificationType(juce::Justification::topLeft);
     timelinePositionLabel.setTitle("Posición de la cronología"_u);
-    timelinePositionLabel.setDescription("Indica qué posición de la cronología está seleccionada y cuántas hay."_u);
+    timelinePositionLabel.setDescription("Indica qué posición de la cronología está seleccionada, cuántas hay y con qué nivel se lee: porción, pulso o compás."_u);
     add(timelinePositionLabel);
-    configure(previousPointButton, "Anterior"_u, "Selecciona y lee la posición anterior. Atajo: Control más Alt más flecha izquierda."_u,
-        [this] { moveTimelineSelection(-1); });
-    configure(readPointButton, "Leer posición"_u, "Lee el compás, el pulso y los picos de cada banda de la posición seleccionada. Atajo: Control más Alt más T."_u,
-        [this] { readTimelinePoint(); }, true);
-    configure(nextPointButton, "Siguiente"_u, "Selecciona y lee la posición siguiente. Atajo: Control más Alt más flecha derecha."_u,
-        [this] { moveTimelineSelection(1); });
-    configure(firstPointButton, "Primera"_u, "Selecciona y lee la primera posición. Atajo: Control más Alt más Inicio."_u,
-        [this] { selectTimelinePoint(0); });
-    configure(lastPointButton, "Última"_u, "Selecciona y lee la última posición. Atajo: Control más Alt más Fin."_u,
-        [this] { selectTimelinePoint(std::numeric_limits<int>::max()); });
+    configure(previousBarButton, "Compás anterior"_u, "Selecciona y lee el resumen del compás anterior."_u,
+        [this] { moveTimeline(TimelineLevel::bar, -1); }, shortcuts::Action::previousBar);
+    configure(nextBarButton, "Compás siguiente"_u, "Selecciona y lee el resumen del compás siguiente."_u,
+        [this] { moveTimeline(TimelineLevel::bar, 1); }, shortcuts::Action::nextBar);
+    configure(previousBeatButton, "Pulso anterior"_u, "Selecciona y lee el resumen del pulso anterior."_u,
+        [this] { moveTimeline(TimelineLevel::beat, -1); }, shortcuts::Action::previousBeat);
+    configure(nextBeatButton, "Pulso siguiente"_u, "Selecciona y lee el resumen del pulso siguiente."_u,
+        [this] { moveTimeline(TimelineLevel::beat, 1); }, shortcuts::Action::nextBeat);
+    configure(readPointButton, "Leer posición actual"_u,
+        "Vuelve a leer la posición seleccionada, con el mismo nivel que usaste por última vez: porción, pulso o compás."_u,
+        [this] { readTimeline(); }, shortcuts::Action::readTimeline);
 
-    styleLabel(goToBarLabel);
     goToBarLabel.setTitle("Campo del número de compás"_u);
     goToBarLabel.setDescription("Etiqueta del campo donde se escribe el compás al que se quiere saltar."_u);
     add(goToBarLabel);
     goToBarInput.setInputRestrictions(6, "0123456789");
     goToBarInput.setTitle("Ir al compás"_u);
-    goToBarInput.setDescription("Escribe un número de compás y pulsa Enter para leer la primera posición registrada desde ese compás. Atajo para llegar aquí: Control más Alt más G."_u);
+    shortcutTextUpdaters.push_back([this]
+    {
+        goToBarInput.setDescription(withShortcut("Escribe un número de compás y pulsa Enter para leer el resumen de ese compás."_u, shortcuts::Action::focusGoToBar));
+    });
     goToBarInput.onReturnKey = [this] { goToBar(); };
     goToBarInput.setHasFocusOutline(true);
     add(goToBarInput);
-    configure(goToBarButton, "Ir"_u, "Salta al compás escrito en el campo y lee esa posición."_u,
-        [this] { goToBar(); });
+    goToBarButton.setTitle("Ir al compás indicado"_u);
+    goToBarButton.setDescription("Salta al compás escrito en el campo y lee su resumen."_u);
+    goToBarButton.onClick = [this] { goToBar(); };
+    add(goToBarButton);
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::fillTimelineWindowChoices()
@@ -408,56 +587,104 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::buildSettingsPage()
         button.setTitle(title);
         button.setDescription(description);
         button.onClick = std::move(callback);
-        styleButton(button);
         add(button);
     };
-
-    for (auto* group : { &timelineSettingsGroup, &notationGroup, &toolsGroup })
+    const auto combo = [&](juce::Label& label, juce::ComboBox& box, const juce::String& labelTitle, const juce::String& labelDescription,
+                           const juce::String& boxTitle, const juce::String& boxDescription)
     {
-        styleGroup(*group);
-        add(*group);
-    }
+        label.setTitle(labelTitle);
+        label.setDescription(labelDescription);
+        add(label);
+        box.setTitle(boxTitle);
+        box.setDescription(boxDescription);
+        box.setHasFocusOutline(true);
+        add(box);
+    };
 
-    styleLabel(timelineResolutionLabel);
-    timelineResolutionLabel.setTitle("Resolución de la cronología"_u);
-    timelineResolutionLabel.setDescription("Elige cada cuántos puntos porcentuales del pulso se agrupan las lecturas: diez, cinco o uno por ciento."_u);
-    add(timelineResolutionLabel);
+    for (auto* group : { &timelineSettingsGroup, &readingGroup, &appearanceGroup, &shortcutsGroup, &speechGroup, &toolsGroup })
+        add(*group);
+
+    // timeline
     timelineResolution.addItem("Cada 10 por ciento", 10);
     timelineResolution.addItem("Cada 5 por ciento", 5);
     timelineResolution.addItem("Cada 1 por ciento", 1);
     timelineResolution.setSelectedId(audioProcessor.getTimelineResolutionPercent(), juce::dontSendNotification);
-    timelineResolution.setTitle("Resolución de la cronología musical"_u);
-    timelineResolution.setDescription("Selecciona la separación entre posiciones de la cronología musical. Una resolución fina solo tiene sentido con una ventana de análisis corta."_u);
     timelineResolution.onChange = [this] { audioProcessor.setTimelineResolutionPercent(timelineResolution.getSelectedId()); };
-    timelineResolution.setHasFocusOutline(true);
-    add(timelineResolution);
+    combo(timelineResolutionLabel, timelineResolution,
+          "Resolución de la cronología"_u, "Elige cada cuántos puntos porcentuales del pulso se agrupan las lecturas: diez, cinco o uno por ciento."_u,
+          "Resolución de la cronología musical"_u, "Selecciona la separación entre posiciones de la cronología musical. Una resolución fina solo tiene sentido con una ventana de análisis corta."_u);
 
-    styleLabel(timelineWindowLabel);
-    timelineWindowLabel.setTitle("Ventana de la cronología"_u);
-    timelineWindowLabel.setDescription("Elige la duración de la ventana de análisis de la cronología. Una ventana corta sigue mejor los cambios en el tiempo, pero distingue peor las notas graves."_u);
-    add(timelineWindowLabel);
     fillTimelineWindowChoices();
     timelineWindowSelector.setSelectedId(audioProcessor.getTimelineWindow() + 1, juce::dontSendNotification);
-    timelineWindowSelector.setTitle("Ventana de la cronología musical"_u);
-    timelineWindowSelector.setDescription("Selecciona detalle de frecuencia, equilibrada o detalle temporal. Cada opción indica la duración de la ventana y el paso en hercios."_u);
     timelineWindowSelector.onChange = [this] { audioProcessor.setTimelineWindow(timelineWindowSelector.getSelectedId() - 1); };
-    timelineWindowSelector.setHasFocusOutline(true);
-    add(timelineWindowSelector);
+    combo(timelineWindowLabel, timelineWindowSelector,
+          "Ventana de la cronología"_u, "Elige la duración de la ventana de análisis de la cronología. Una ventana corta sigue mejor los cambios en el tiempo, pero distingue peor las notas graves."_u,
+          "Ventana de la cronología musical"_u, "Selecciona detalle de frecuencia, equilibrada o detalle temporal. Cada opción indica la duración de la ventana y el paso en hercios."_u);
 
-    styleLabel(octaveLabel);
-    octaveLabel.setTitle("Numeración de octavas"_u);
-    octaveLabel.setDescription("Elige cómo se numera la octava del Do central al nombrar las notas."_u);
-    add(octaveLabel);
+    // readings and notes
+    conciseSelector.addItem("Completas", 1);
+    conciseSelector.addItem("Concisas", 2);
+    conciseSelector.setSelectedId(audioProcessor.isConciseReadings() ? 2 : 1, juce::dontSendNotification);
+    conciseSelector.onChange = [this] { audioProcessor.setConciseReadings(conciseSelector.getSelectedId() == 2); };
+    combo(conciseLabel, conciseSelector,
+          "Detalle de las lecturas"_u, "Elige si las lecturas son completas o concisas. Las concisas dicen solo lo esencial."_u,
+          "Detalle de las lecturas"_u, "Completas: informes con todos los datos. Concisas: una frase corta con lo esencial. Se puede alternar con un atajo."_u);
+
     octaveSelector.addItem("Do central = Do 4 (estándar MIDI)"_u, 4);
     octaveSelector.addItem("Do central = Do 3 (Yamaha)"_u, 3);
     octaveSelector.setSelectedId(audioProcessor.getMiddleCOctave(), juce::dontSendNotification);
-    octaveSelector.setTitle("Numeración de octavas"_u);
-    octaveSelector.setDescription("Elige si el Do central se llama Do 4, como en MIDI, o Do 3, como en los teclados Yamaha."_u);
     octaveSelector.onChange = [this] { audioProcessor.setMiddleCOctave(octaveSelector.getSelectedId()); };
-    octaveSelector.setHasFocusOutline(true);
-    add(octaveSelector);
+    combo(octaveLabel, octaveSelector,
+          "Numeración de octavas"_u, "Elige cómo se numera la octava del Do central al nombrar las notas."_u,
+          "Numeración de octavas"_u, "Elige si el Do central se llama Do 4, como en MIDI, o Do 3, como en los teclados Yamaha."_u);
 
-    styleLabel(nvdaStatusLabel, true);
+    // appearance
+    textSizeSelector.addItem("Normal (100 %)", 100);
+    textSizeSelector.addItem("Grande (125 %)", 125);
+    textSizeSelector.addItem("Muy grande (150 %)", 150);
+    textSizeSelector.addItem("Enorme (200 %)", 200);
+    textSizeSelector.setSelectedId(audioProcessor.getUiScalePercent(), juce::dontSendNotification);
+    textSizeSelector.onChange = [this]
+    {
+        audioProcessor.setUiScalePercent(textSizeSelector.getSelectedId());
+        applyAppearance();
+    };
+    combo(textSizeLabel, textSizeSelector,
+          "Tamaño del texto"_u, "Elige el tamaño de toda la ventana del plugin."_u,
+          "Tamaño del texto"_u, "Agranda toda la ventana: normal, grande, muy grande o enorme. Una ventana grande necesita más espacio en pantalla."_u);
+
+    contrastSelector.addItem("Normal", 1);
+    contrastSelector.addItem("Alto contraste", 2);
+    contrastSelector.setSelectedId(audioProcessor.isHighContrast() ? 2 : 1, juce::dontSendNotification);
+    contrastSelector.onChange = [this]
+    {
+        audioProcessor.setHighContrast(contrastSelector.getSelectedId() == 2);
+        applyAppearance();
+    };
+    combo(contrastLabel, contrastSelector,
+          "Contraste"_u, "Elige los colores de la ventana."_u,
+          "Contraste"_u, "Normal, o alto contraste: fondo negro, texto blanco y detalles amarillos."_u);
+
+    // shortcuts
+    for (int profile = 0; profile < shortcuts::profileCount; ++profile)
+        shortcutProfileSelector.addItem(shortcuts::profileName(profile), profile + 1);
+    shortcutProfileSelector.setSelectedId(audioProcessor.getShortcutProfile() + 1, juce::dontSendNotification);
+    shortcutProfileSelector.onChange = [this]
+    {
+        audioProcessor.setShortcutProfile(shortcutProfileSelector.getSelectedId() - 1);
+        refreshShortcutTexts();
+        speakOnly("Los atajos ahora usan "_u + shortcuts::profileName(shortcutProfile()) + "."_u);
+    };
+    combo(shortcutProfileLabel, shortcutProfileSelector,
+          "Modificadores de los atajos"_u, "Elige las teclas que se pulsan junto a la tecla de cada atajo."_u,
+          "Modificadores de los atajos"_u, "Control y Alt, Control y Alt y Mayúscula, o Control y Mayúscula. Cambia todos los atajos a la vez; cámbialo si REAPER o el controlador de gráficos se quedan alguna combinación."_u);
+    shortcutHintLabel.setJustificationType(juce::Justification::topLeft);
+    shortcutHintLabel.setText("Cambia todos los atajos a la vez. Útil si REAPER o los gráficos de Intel se quedan alguna combinación."_u, juce::dontSendNotification);
+    shortcutHintLabel.setTitle("Ayuda sobre los modificadores"_u);
+    shortcutHintLabel.setDescription("Explica para qué sirve el selector de modificadores."_u);
+    add(shortcutHintLabel);
+
+    // speech and tools
     nvdaStatusLabel.setJustificationType(juce::Justification::topLeft);
     nvdaStatusLabel.setText("NVDA: pendiente de la primera lectura."_u, juce::dontSendNotification);
     nvdaStatusLabel.setTitle("Estado de NVDA"_u);
@@ -468,8 +695,12 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::buildSettingsPage()
         [this] { testSpeech(); });
 
     configure(diagnosticsButton, "Leer diagnóstico"_u,
-        "Lee el estado del plugin: versión, frecuencia de muestreo, bloque, FFT, audio recibido, NVDA y las últimas líneas del registro. Atajo: Control más Alt más D."_u,
+        "Lee el estado del plugin: versión, frecuencia de muestreo, bloque, FFT, audio recibido, NVDA y las últimas líneas del registro."_u,
         [this] { readDiagnostics(); });
+    shortcutTextUpdaters.push_back([this]
+    {
+        diagnosticsButton.setDescription(withShortcut("Lee el estado del plugin: versión, frecuencia de muestreo, bloque, FFT, audio recibido, NVDA y las últimas líneas del registro."_u, shortcuts::Action::diagnostics));
+    });
     configure(copyDiagnosticsButton, "Copiar diagnóstico"_u,
         "Copia el texto del diagnóstico al portapapeles, para pegarlo en un mensaje."_u,
         [this] { copyDiagnostics(); });
@@ -489,7 +720,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::buildHelpPage()
     helpText.setHasFocusOutline(true);
     helpText.setTitle("Ayuda y atajos"_u);
     helpText.setDescription("Explica cómo trabajar con el plugin y lista todos los atajos de teclado. La escritura está bloqueada; usa las flechas para leerla."_u);
-    helpText.setText(shortcuts::makeHelpText(), juce::dontSendNotification);
+    helpText.setText(shortcuts::makeHelpText(shortcutProfile()), juce::dontSendNotification);
     helpText.setFont(juce::Font(juce::FontOptions(15.0f)));
     addAndMakeVisible(helpText);
     pages[static_cast<size_t>(Tab::help)].push_back(&helpText);
@@ -497,7 +728,6 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::buildHelpPage()
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::buildResultArea()
 {
-    styleGroup(outputGroup);
     addAndMakeVisible(outputGroup);
 
     result.setMultiLine(true);
@@ -513,30 +743,100 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::buildResultArea()
     result.setHasFocusOutline(true);
     result.setTitle("Cuadro de lectura de resultados");
     result.setDescription("Cuadro multilínea con la última lectura. La escritura está bloqueada; usa las flechas para recorrer líneas y las combinaciones de navegación de texto de NVDA para revisar palabras y caracteres. Puedes seleccionar y copiar el contenido."_u);
-    result.setText("Bienvenido. Con el audio sonando, pulsa Ctrl+Alt+R para leer un resumen del análisis. Ctrl+Alt+A abre la ayuda con todos los atajos, y Ctrl+Alt+1 a 4 cambian de pestaña."_u,
+    result.setText("Bienvenido. Con el audio sonando, pulsa "_u + shortcuts::modifierPrefix(shortcutProfile()) + "R para leer un resumen del análisis. "_u
+                   + shortcuts::modifierPrefix(shortcutProfile()) + "A abre la ayuda con todos los atajos."_u,
                    juce::dontSendNotification);
     result.setFont(juce::Font(juce::FontOptions(15.0f)));
     addAndMakeVisible(result);
 
-    repeatButton.setTitle("Repetir lectura"_u);
-    repeatButton.setDescription("Vuelve a leer en voz alta la última lectura. Atajo: Control más Alt más E."_u);
-    repeatButton.onClick = [this] { repeatLastReading(); };
-    styleButton(repeatButton);
-    addAndMakeVisible(repeatButton);
-
-    copyResultButton.setTitle("Copiar resultado"_u);
-    copyResultButton.setDescription("Copia el texto del cuadro de resultados al portapapeles. Atajo: Control más Alt más C."_u);
-    copyResultButton.onClick = [this] { copyResult(); };
-    styleButton(copyResultButton);
-    addAndMakeVisible(copyResultButton);
+    const auto configure = [&](juce::TextButton& button, const juce::String& title, const juce::String& description,
+                               std::function<void()> callback, shortcuts::Action action)
+    {
+        button.setTitle(title);
+        button.onClick = std::move(callback);
+        shortcutTextUpdaters.push_back([this, &button, description, action] { button.setDescription(withShortcut(description, action)); });
+        addAndMakeVisible(button);
+    };
+    configure(repeatButton, "Repetir lectura"_u, "Vuelve a leer en voz alta la última lectura."_u,
+        [this] { repeatLastReading(); }, shortcuts::Action::repeatReading);
+    configure(stopSpeechButton, "Callar voz"_u, "Silencia la voz de NVDA ahora mismo y descarta lo que estuviera pendiente."_u,
+        [this] { stopSpeech(); }, shortcuts::Action::stopSpeech);
+    configure(copyResultButton, "Copiar resultado"_u, "Copia el texto del cuadro de resultados al portapapeles."_u,
+        [this] { copyResult(); }, shortcuts::Action::copyResult);
+    configure(saveReportButton, "Guardar informe"_u,
+        "Guarda el resultado en un archivo de texto y lo abre en el editor de texto de Windows, para repasarlo con calma."_u,
+        [this] { saveReport(); }, shortcuts::Action::saveReport);
 }
 
 //==============================================================================
+void CamiloSpectrumAnalyzerAudioProcessorEditor::applyAppearance()
+{
+    const auto& p = audioProcessor.isHighContrast() ? highContrastPalette : normalPalette;
+
+    lookAndFeel.setColour(juce::ComboBox::outlineColourId, juce::Colour(p.outline));
+    lookAndFeel.setColour(juce::PopupMenu::backgroundColourId, juce::Colour(p.field));
+    lookAndFeel.setColour(juce::PopupMenu::textColourId, juce::Colour(p.text));
+    lookAndFeel.setColour(juce::PopupMenu::headerTextColourId, juce::Colour(p.text));
+    lookAndFeel.setColour(juce::PopupMenu::highlightedBackgroundColourId, juce::Colour(p.accent));
+    lookAndFeel.setColour(juce::PopupMenu::highlightedTextColourId, juce::Colour(p.accentText));
+    lookAndFeel.setColour(juce::ScrollBar::thumbColourId, juce::Colour(p.muted));
+
+    const juce::Component* primaryButtons[] = { &fullButton, &captureToggleButton, &readPointButton };
+    const juce::Component* mutedLabels[] = { &statusBar, &captureStateLabel, &timelinePositionLabel, &nvdaStatusLabel, &shortcutHintLabel };
+
+    for (auto* child : getChildren())
+    {
+        if (auto* button = dynamic_cast<juce::TextButton*>(child))
+        {
+            const auto primary = std::find(std::begin(primaryButtons), std::end(primaryButtons), child) != std::end(primaryButtons);
+            styleButton(p, *button, primary);
+        }
+        else if (auto* label = dynamic_cast<juce::Label*>(child))
+        {
+            const auto muted = std::find(std::begin(mutedLabels), std::end(mutedLabels), child) != std::end(mutedLabels);
+            label->setColour(juce::Label::textColourId, juce::Colour(muted ? p.muted : p.text));
+            label->setMinimumHorizontalScale(1.0f); // wrap long text instead of squeezing it
+        }
+        else if (auto* group = dynamic_cast<juce::GroupComponent*>(child))
+        {
+            group->setColour(juce::GroupComponent::outlineColourId, juce::Colour(p.outline));
+            group->setColour(juce::GroupComponent::textColourId, juce::Colour(p.text));
+            group->setTitle(group->getText()); // screen readers announce the group by its title
+        }
+        else if (auto* box = dynamic_cast<juce::ComboBox*>(child))
+        {
+            box->setColour(juce::ComboBox::backgroundColourId, juce::Colour(p.field));
+            box->setColour(juce::ComboBox::textColourId, juce::Colour(p.text));
+            box->setColour(juce::ComboBox::outlineColourId, juce::Colour(p.outline));
+            box->setColour(juce::ComboBox::arrowColourId, juce::Colour(p.text));
+        }
+        else if (auto* editor = dynamic_cast<juce::TextEditor*>(child))
+        {
+            editor->setColour(juce::TextEditor::backgroundColourId, juce::Colour(p.field));
+            editor->setColour(juce::TextEditor::textColourId, juce::Colour(p.text));
+            editor->setColour(juce::TextEditor::outlineColourId, juce::Colour(p.outline));
+            editor->setColour(juce::TextEditor::focusedOutlineColourId, juce::Colour(p.accent));
+            editor->setColour(juce::TextEditor::highlightColourId, juce::Colour(p.accent));
+            editor->setColour(juce::TextEditor::highlightedTextColourId, juce::Colour(p.accentText));
+            editor->setColour(juce::CaretComponent::caretColourId, juce::Colour(p.text));
+        }
+    }
+    heading.setColour(juce::Label::textColourId, juce::Colour(p.text));
+
+    const auto scale = static_cast<float>(audioProcessor.getUiScalePercent()) / 100.0f;
+    if (std::abs(getTransform().getScaleFactor() - scale) > 0.001f)
+        setScaleFactor(scale);
+
+    sendLookAndFeelChange();
+    repaint();
+}
+
 void CamiloSpectrumAnalyzerAudioProcessorEditor::paint(juce::Graphics& g)
 {
-    g.fillAll(juce::Colour(colourBackground));
-    g.setColour(juce::Colour(colourOutline));
-    g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(6.0f), 8.0f, 1.0f);
+    const auto& p = audioProcessor.isHighContrast() ? highContrastPalette : normalPalette;
+    g.fillAll(juce::Colour(p.background));
+    g.setColour(juce::Colour(p.outline));
+    g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(6.0f), 8.0f, audioProcessor.isHighContrast() ? 2.0f : 1.0f);
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::resized()
@@ -553,7 +853,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::resized()
         tabRow.removeFromLeft(4);
     }
 
-    const auto contentHeight = juce::jlimit(250, 340, area.getHeight() * 52 / 100);
+    const auto contentHeight = juce::jlimit(350, 420, area.getHeight() * 55 / 100);
     const auto content = takeRow(area, contentHeight, 8);
     layoutLivePage(content);
     layoutCapturePage(content);
@@ -564,9 +864,12 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::resized()
     auto output = area.reduced(12);
     output.removeFromTop(16);
     auto buttons = takeRow(output, 32, 6);
-    copyResultButton.setBounds(buttons.removeFromRight(170));
-    buttons.removeFromRight(8);
-    repeatButton.setBounds(buttons.removeFromRight(170));
+    const auto buttonWidth = juce::jmin(190, (buttons.getWidth() - 24) / 4);
+    for (auto* button : { &saveReportButton, &copyResultButton, &stopSpeechButton, &repeatButton })
+    {
+        button->setBounds(buttons.removeFromRight(buttonWidth));
+        buttons.removeFromRight(8);
+    }
     result.setBounds(output);
 }
 
@@ -580,14 +883,14 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::layoutLivePage(juce::Rectangle<
 
     auto reports = left.reduced(14);
     reports.removeFromTop(18);
-    fullButton.setBounds(takeRow(reports, 44, 8));
-    peaksButton.setBounds(takeRow(reports, 44, 8));
-    fundamentalButton.setBounds(takeRow(reports, 44));
+    fullButton.setBounds(takeRow(reports, 48, 10));
+    peaksButton.setBounds(takeRow(reports, 48, 10));
+    fundamentalButton.setBounds(takeRow(reports, 48));
 
     auto queries = right.reduced(14);
     queries.removeFromTop(18);
     bandLabel.setBounds(takeRow(queries, 22, 2));
-    auto bandRow = takeRow(queries, 34, 16);
+    auto bandRow = takeRow(queries, 34, 20);
     readBandButton.setBounds(bandRow.removeFromRight(160));
     bandRow.removeFromRight(8);
     bandSelector.setBounds(bandRow);
@@ -612,29 +915,28 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::layoutCapturePage(juce::Rectang
 
     auto capture = first.reduced(14);
     capture.removeFromTop(18);
-    captureStateLabel.setBounds(takeRow(capture, 72, 6));
-    captureToggleButton.setBounds(takeRow(capture, 44, 8));
-    clearHistoryButton.setBounds(takeRow(capture, 34));
+    captureStateLabel.setBounds(takeRow(capture, 84, 8));
+    captureToggleButton.setBounds(takeRow(capture, 48, 10));
+    clearHistoryButton.setBounds(takeRow(capture, 38));
 
     auto results = second.reduced(14);
     results.removeFromTop(18);
-    historyReportButton.setBounds(takeRow(results, 44, 8));
-    historyPeaksButton.setBounds(takeRow(results, 44));
+    historyReportButton.setBounds(takeRow(results, 48, 10));
+    historyPeaksButton.setBounds(takeRow(results, 48));
 
     auto timeline = third.reduced(14);
     timeline.removeFromTop(18);
-    timelinePositionLabel.setBounds(takeRow(timeline, 40, 4));
-    auto navigation = takeRow(timeline, 34, 6);
-    const auto side = juce::jmax(94, navigation.getWidth() * 28 / 100);
-    previousPointButton.setBounds(navigation.removeFromLeft(side));
-    navigation.removeFromLeft(6);
-    nextPointButton.setBounds(navigation.removeFromRight(side));
-    navigation.removeFromRight(6);
-    readPointButton.setBounds(navigation);
-    auto ends = takeRow(timeline, 34, 12);
-    firstPointButton.setBounds(ends.removeFromLeft(ends.getWidth() / 2 - 3));
-    ends.removeFromLeft(6);
-    lastPointButton.setBounds(ends);
+    timelinePositionLabel.setBounds(takeRow(timeline, 52, 6));
+    const auto pair = [&](juce::TextButton& left, juce::TextButton& right)
+    {
+        auto row = takeRow(timeline, 36, 6);
+        left.setBounds(row.removeFromLeft(row.getWidth() / 2 - 3));
+        row.removeFromLeft(6);
+        right.setBounds(row);
+    };
+    pair(previousBarButton, nextBarButton);
+    pair(previousBeatButton, nextBeatButton);
+    readPointButton.setBounds(takeRow(timeline, 38, 12));
     goToBarLabel.setBounds(takeRow(timeline, 22, 2));
     auto barRow = takeRow(timeline, 34);
     goToBarButton.setBounds(barRow.removeFromRight(70));
@@ -645,34 +947,57 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::layoutCapturePage(juce::Rectang
 void CamiloSpectrumAnalyzerAudioProcessorEditor::layoutSettingsPage(juce::Rectangle<int> area)
 {
     const auto width = (area.getWidth() - 20) / 3;
-    auto first = area.removeFromLeft(width);
-    area.removeFromLeft(10);
-    auto second = area.removeFromLeft(width);
-    area.removeFromLeft(10);
-    auto third = area;
-    timelineSettingsGroup.setBounds(first);
-    notationGroup.setBounds(second);
-    toolsGroup.setBounds(third);
+    const auto rowHeight = (area.getHeight() - 10) / 2;
+    auto top = area.removeFromTop(rowHeight);
+    area.removeFromTop(10);
+    auto bottom = area;
 
-    auto timeline = first.reduced(14);
-    timeline.removeFromTop(18);
-    timelineResolutionLabel.setBounds(takeRow(timeline, 22, 2));
-    timelineResolution.setBounds(takeRow(timeline, 32, 14));
-    timelineWindowLabel.setBounds(takeRow(timeline, 22, 2));
-    timelineWindowSelector.setBounds(takeRow(timeline, 32));
+    const auto column = [&](juce::Rectangle<int>& row)
+    {
+        auto cell = row.removeFromLeft(width);
+        row.removeFromLeft(10);
+        return cell;
+    };
+    auto cell1 = column(top), cell2 = column(top), cell3 = top;
+    auto cell4 = column(bottom), cell5 = column(bottom), cell6 = bottom;
+    timelineSettingsGroup.setBounds(cell1);
+    readingGroup.setBounds(cell2);
+    appearanceGroup.setBounds(cell3);
+    shortcutsGroup.setBounds(cell4);
+    speechGroup.setBounds(cell5);
+    toolsGroup.setBounds(cell6);
 
-    auto notation = second.reduced(14);
-    notation.removeFromTop(18);
-    octaveLabel.setBounds(takeRow(notation, 22, 2));
-    octaveSelector.setBounds(takeRow(notation, 32, 14));
-    nvdaStatusLabel.setBounds(takeRow(notation, 64, 6));
-    testSpeechButton.setBounds(takeRow(notation, 36));
+    const auto inner = [](juce::Rectangle<int> cell) { cell = cell.reduced(14); cell.removeFromTop(18); return cell; };
+    const auto labelAndCombo = [&](juce::Rectangle<int>& r, juce::Label& label, juce::ComboBox& box, int gap)
+    {
+        label.setBounds(takeRow(r, 22, 2));
+        box.setBounds(takeRow(r, 32, gap));
+    };
 
-    auto tools = third.reduced(14);
-    tools.removeFromTop(18);
-    diagnosticsButton.setBounds(takeRow(tools, 40, 8));
-    copyDiagnosticsButton.setBounds(takeRow(tools, 40, 8));
-    showLogButton.setBounds(takeRow(tools, 40));
+    auto a = inner(cell1);
+    labelAndCombo(a, timelineResolutionLabel, timelineResolution, 10);
+    labelAndCombo(a, timelineWindowLabel, timelineWindowSelector, 0);
+
+    auto b = inner(cell2);
+    labelAndCombo(b, conciseLabel, conciseSelector, 10);
+    labelAndCombo(b, octaveLabel, octaveSelector, 0);
+
+    auto c = inner(cell3);
+    labelAndCombo(c, textSizeLabel, textSizeSelector, 10);
+    labelAndCombo(c, contrastLabel, contrastSelector, 0);
+
+    auto d = inner(cell4);
+    labelAndCombo(d, shortcutProfileLabel, shortcutProfileSelector, 8);
+    shortcutHintLabel.setBounds(d);
+
+    auto e = inner(cell5);
+    nvdaStatusLabel.setBounds(takeRow(e, 70, 8));
+    testSpeechButton.setBounds(takeRow(e, 36));
+
+    auto f = inner(cell6);
+    diagnosticsButton.setBounds(takeRow(f, 36, 8));
+    copyDiagnosticsButton.setBounds(takeRow(f, 36, 8));
+    showLogButton.setBounds(takeRow(f, 36));
 }
 
 //==============================================================================
@@ -680,6 +1005,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::showTab(Tab tab, bool announceI
 {
     currentTab = tab;
     const auto index = static_cast<size_t>(tab);
+    audioProcessor.setLastTab(static_cast<int>(index));
     for (size_t i = 0; i < pages.size(); ++i)
     {
         tabButtons[i].setToggleState(i == index, juce::dontSendNotification);
@@ -747,7 +1073,8 @@ juce::String CamiloSpectrumAnalyzerAudioProcessorEditor::makeTimelinePositionTex
     if (selectedTimelineIndex >= 0 && selectedTimelineIndex < count
         && audioProcessor.getTimelinePoint(selectedTimelineIndex, point))
         return "Posición "_u + juce::String(selectedTimelineIndex + 1) + " de " + juce::String(count)
-             + ": compás "_u + juce::String(point.bar) + ", pulso " + juce::String(point.beat) + ".";
+             + ": compás "_u + juce::String(point.bar) + ", pulso " + juce::String(point.beat)
+             + ". Nivel de lectura: "_u + levelName(timelineLevel) + "."_u;
 
     return "Sin posición seleccionada. Hay "_u + juce::String(count) + " posiciones."_u;
 }
@@ -766,15 +1093,44 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::refreshStatus()
     }
 }
 
+void CamiloSpectrumAnalyzerAudioProcessorEditor::announce(const juce::String& message)
+{
+    // When the last reading did not reach NVDA, say so inside the results box
+    // too: NVDA reads that box natively when it receives focus.
+    auto shown = message;
+    if (speechResultKnown && lastSpeechResult != SpeechBackend::Result::ok)
+        shown = "AVISO: "_u + SpeechBackend::describe(lastSpeechResult) + "\n\n" + message;
+
+    displayResult(shown);
+    lastSpoken = message;
+    speakOnly(message);
+}
+
 void CamiloSpectrumAnalyzerAudioProcessorEditor::speakOnly(const juce::String& message)
 {
     juce::Component::SafePointer<CamiloSpectrumAnalyzerAudioProcessorEditor> safeThis(this);
-    juce::Timer::callAfterDelay(150, [safeThis, message]
+    const auto generation = speechGeneration;
+    juce::Timer::callAfterDelay(150, [safeThis, message, generation]
     {
         if (auto* editor = safeThis.getComponent())
-            if (editor->speech != nullptr)
+            if (editor->speech != nullptr && editor->speechGeneration == generation)
                 editor->speech->say(message);
     });
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::stopSpeech()
+{
+    ++speechGeneration; // readings that were waiting for their turn are dropped
+    if (speech != nullptr)
+        speech->cancel();
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::toggleConcise()
+{
+    const auto nowConcise = !audioProcessor.isConciseReadings();
+    audioProcessor.setConciseReadings(nowConcise);
+    conciseSelector.setSelectedId(nowConcise ? 2 : 1, juce::dontSendNotification);
+    speakOnly(nowConcise ? "Lecturas concisas."_u : "Lecturas completas."_u);
 }
 
 //==============================================================================
@@ -797,11 +1153,15 @@ bool CamiloSpectrumAnalyzerAudioProcessorEditor::perform(shortcuts::Action actio
         case Action::historyReport:     readHistoryReport(); return true;
         case Action::historyPeaks:      readHistoryPeaks(); return true;
         case Action::clearHistory:      clearHistory(); return true;
-        case Action::readTimelinePoint: readTimelinePoint(); return true;
-        case Action::previousPoint:     moveTimelineSelection(-1); return true;
-        case Action::nextPoint:         moveTimelineSelection(1); return true;
-        case Action::firstPoint:        selectTimelinePoint(0); return true;
-        case Action::lastPoint:         selectTimelinePoint(std::numeric_limits<int>::max()); return true;
+        case Action::readTimeline:      readTimeline(); return true;
+        case Action::previousBeat:      moveTimeline(TimelineLevel::beat, -1); return true;
+        case Action::nextBeat:          moveTimeline(TimelineLevel::beat, 1); return true;
+        case Action::previousBar:       moveTimeline(TimelineLevel::bar, -1); return true;
+        case Action::nextBar:           moveTimeline(TimelineLevel::bar, 1); return true;
+        case Action::previousPoint:     moveTimeline(TimelineLevel::point, -1); return true;
+        case Action::nextPoint:         moveTimeline(TimelineLevel::point, 1); return true;
+        case Action::firstPoint:        selectTimelinePosition(0); return true;
+        case Action::lastPoint:         selectTimelinePosition(std::numeric_limits<int>::max()); return true;
         case Action::focusGoToBar:
             showTab(Tab::capture, false);
             if (goToBarInput.isShowing())
@@ -813,17 +1173,20 @@ bool CamiloSpectrumAnalyzerAudioProcessorEditor::perform(shortcuts::Action actio
         case Action::tabCapture:        showTab(Tab::capture); return true;
         case Action::tabSettings:       showTab(Tab::settings); return true;
         case Action::tabHelp:           showTab(Tab::help); return true;
-        case Action::diagnostics:       readDiagnostics(); return true;
         case Action::help:              openHelp(); return true;
+        case Action::diagnostics:       readDiagnostics(); return true;
         case Action::repeatReading:     repeatLastReading(); return true;
+        case Action::stopSpeech:        stopSpeech(); return true;
+        case Action::toggleConcise:     toggleConcise(); return true;
         case Action::copyResult:        copyResult(); return true;
+        case Action::saveReport:        saveReport(); return true;
     }
     return false;
 }
 
 bool CamiloSpectrumAnalyzerAudioProcessorEditor::keyPressed(const juce::KeyPress& key, juce::Component*)
 {
-    if (const auto* shortcut = shortcuts::find(key))
+    if (const auto* shortcut = shortcuts::find(key, shortcutProfile()))
         return perform(shortcut->action);
     return false;
 }
@@ -836,19 +1199,163 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::toggleCapture()
         startHistoryCapture();
 }
 
-void CamiloSpectrumAnalyzerAudioProcessorEditor::selectTimelinePoint(int index)
+//==============================================================================
+// Timeline: one reading can cover a single point (the finest detail), a whole beat
+// or a whole bar. Beats and bars are summaries: the strongest peak of each band
+// across everything that was recorded inside them.
+void CamiloSpectrumAnalyzerAudioProcessorEditor::readTimeline()
+{
+    if (audioProcessor.getTimelinePointCount() == 0)
+    {
+        readTimelinePoint(); // says that the timeline is empty
+        return;
+    }
+    if (timelineLevel == TimelineLevel::point && !concise())
+        readTimelinePoint();
+    else
+        readTimelineSummary(timelineLevel);
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::readTimelineSummary(TimelineLevel level)
+{
+    const auto points = loadTimeline(audioProcessor);
+    if (points.empty())
+    {
+        readTimelinePoint();
+        return;
+    }
+
+    if (selectedTimelineIndex < 0 || selectedTimelineIndex >= static_cast<int>(points.size()))
+        selectedTimelineIndex = static_cast<int>(points.size()) - 1;
+    selectedTimelineIndex = groupStart(points, selectedTimelineIndex, level);
+    const auto s = summarise(points, selectedTimelineIndex, level);
+    refreshStatus();
+
+    juce::String message;
+    if (s.readings == 0)
+    {
+        message = "Esta posición no se pudo leer. Vuelve a intentarlo."_u;
+    }
+    else if (concise())
+    {
+        message = "Compás "_u + juce::String(s.bar);
+        if (level != TimelineLevel::bar)
+            message << ", pulso " << (level == TimelineLevel::beat ? juce::String(s.firstBeat) : juce::String(points[static_cast<size_t>(s.first)].beat));
+        if (level == TimelineLevel::point)
+            message << ", " << points[static_cast<size_t>(s.first)].percent << " por ciento"_u;
+        message << ": ";
+        if (s.strongestBand < 0)
+            message << "sin picos."_u;
+        else
+        {
+            const auto& b = s.bands[static_cast<size_t>(s.strongestBand)];
+            message << juce::String(b.frequency, 1) << " hercios, " << decibelWords(b.magnitude) << " ("
+                    << juce::String(frequencyBandNames[static_cast<size_t>(s.strongestBand)]).toLowerCase() << ")";
+            if (level == TimelineLevel::bar)
+                message << ", en el pulso " << b.beat;
+            message << ".";
+        }
+    }
+    else
+    {
+        const auto where = level == TimelineLevel::bar ? "en el pulso " : "hacia el ";
+        message << (level == TimelineLevel::bar ? "COMPÁS "_u + juce::String(s.bar) + "\n\n"
+                                                : "PULSO " + juce::String(s.firstBeat) + " DEL COMPÁS "_u + juce::String(s.bar) + "\n\n");
+        if (level == TimelineLevel::bar)
+            message << "Pulsos registrados: del "_u << s.firstBeat << " al " << s.lastBeat << " (" << s.readings << " lecturas)\n"_u;
+        else
+            message << "Lecturas incluidas: "_u << s.readings << "\n"_u;
+        message << "Métrica: "_u << s.numerator << " por " << s.denominator << "; tempo " << juce::String(s.bpm, 2) << " BPM\n"_u
+                << "Cada lectura abarca unos "_u << s.windowMilliseconds << " milisegundos.\n"_u;
+        if (s.strongestBand >= 0)
+        {
+            const auto& b = s.bands[static_cast<size_t>(s.strongestBand)];
+            message << "Lo más fuerte "_u << (level == TimelineLevel::bar ? "del compás"_u : "del pulso") << ": " << juce::String(b.frequency, 2)
+                    << " hercios ("_u << juce::String(frequencyBandNames[static_cast<size_t>(s.strongestBand)]).toLowerCase()
+                    << "), " << juce::String(analysis::magnitudeToDb(b.magnitude), 1) << " dBFS.\n"_u;
+        }
+        message << "\nPICO MÁS FUERTE DE CADA BANDA\n"_u;
+        for (size_t band = 0; band < Processor::frequencyBandCount; ++band)
+        {
+            const auto& b = s.bands[band];
+            if (!b.valid)
+            {
+                message << frequencyBandNames[band] << ": sin pico significativo.\n"_u;
+                continue;
+            }
+            message << frequencyBandNames[band] << ": " << juce::String(b.frequency, 2) << " hercios, "
+                    << juce::String(analysis::magnitudeToDb(b.magnitude), 1) << " dBFS, " << where
+                    << (level == TimelineLevel::bar ? juce::String(b.beat) : juce::String(b.percent) + " % del pulso") << "\n";
+        }
+        message << "\nPulso o compás anterior y siguiente: "_u << shortcuts::modifierPrefix(shortcutProfile())
+                << "flechas.";
+    }
+
+    announce(pendingTimelineNote + message);
+    pendingTimelineNote = {};
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::moveTimeline(TimelineLevel level, int direction)
+{
+    const auto points = loadTimeline(audioProcessor);
+    if (points.empty())
+    {
+        readTimelinePoint(); // says that the timeline is empty
+        return;
+    }
+
+    timelineLevel = level;
+    const auto last = static_cast<int>(points.size()) - 1;
+    if (selectedTimelineIndex < 0 || selectedTimelineIndex > last)
+    {
+        selectedTimelineIndex = direction > 0 ? 0 : last;
+    }
+    else
+    {
+        const auto current = groupStart(points, selectedTimelineIndex, level);
+        int target = -1;
+        if (direction > 0)
+        {
+            const auto end = groupEnd(points, current, level);
+            if (end < last)
+                target = end + 1;
+        }
+        else if (current > 0)
+        {
+            target = groupStart(points, current - 1, level);
+        }
+
+        if (target < 0)
+        {
+            selectedTimelineIndex = current;
+            const auto feminine = level == TimelineLevel::point;
+            const auto word = levelName(level);
+            pendingTimelineNote = direction > 0
+                ? (feminine ? "Es la última "_u : "Es el último "_u) + word + (feminine ? " registrada.\n\n" : " registrado.\n\n")
+                : (feminine ? "Es la primera "_u : "Es el primer "_u) + word + (feminine ? " registrada.\n\n" : " registrado.\n\n");
+        }
+        else
+        {
+            selectedTimelineIndex = target;
+        }
+    }
+    selectedTimelineIndex = groupStart(points, selectedTimelineIndex, level);
+    readTimeline();
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::selectTimelinePosition(int index)
 {
     const auto count = audioProcessor.getTimelinePointCount();
     if (count > 0)
         selectedTimelineIndex = juce::jlimit(0, count - 1, index);
-    readTimelinePoint();
+    readTimeline();
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::goToBar()
 {
-    const auto count = audioProcessor.getTimelinePointCount();
+    const auto points = loadTimeline(audioProcessor);
     const auto text = goToBarInput.getText().trim();
-    if (count == 0)
+    if (points.empty())
     {
         announce("Todavía no hay posiciones musicales en la captura. Inicia una captura mientras REAPER reproduce audio."_u);
         return;
@@ -863,36 +1370,37 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::goToBar()
     int found = -1;
     int lastBar = 0;
     int foundBar = 0;
-    for (int i = 0; i < count; ++i)
+    for (size_t i = 0; i < points.size(); ++i)
     {
-        Processor::TimelinePoint point;
-        if (!audioProcessor.getTimelinePoint(i, point))
+        if (points[i].bar < 0)
             continue;
-        lastBar = point.bar;
-        if (point.bar >= bar)
+        lastBar = points[i].bar;
+        if (points[i].bar >= bar)
         {
-            found = i;
-            foundBar = point.bar;
+            found = static_cast<int>(i);
+            foundBar = points[i].bar;
             break;
         }
     }
 
+    timelineLevel = TimelineLevel::bar;
     if (found < 0)
     {
-        selectedTimelineIndex = count - 1;
+        selectedTimelineIndex = static_cast<int>(points.size()) - 1;
         pendingTimelineNote = "El compás "_u + juce::String(bar) + " no está registrado; el último registrado es el "_u
-                            + juce::String(lastBar) + ". Se muestra la última posición.\n\n"_u;
+                            + juce::String(lastBar) + ". Se muestra ese compás.\n\n"_u;
     }
     else
     {
         selectedTimelineIndex = found;
         if (foundBar != bar)
-            pendingTimelineNote = "No hay lecturas en el compás "_u + juce::String(bar) + "; se muestra la primera posterior, del compás "_u
+            pendingTimelineNote = "No hay lecturas en el compás "_u + juce::String(bar) + "; se muestra el primero posterior, el "_u
                                 + juce::String(foundBar) + ".\n\n"_u;
     }
-    readTimelinePoint();
+    readTimeline();
 }
 
+//==============================================================================
 void CamiloSpectrumAnalyzerAudioProcessorEditor::repeatLastReading()
 {
     if (lastSpoken.isEmpty())
@@ -911,6 +1419,21 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::copyDiagnostics()
 {
     clipboardWriter(makeDiagnosticsText());
     speakOnly("Diagnóstico copiado al portapapeles."_u);
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::saveReport()
+{
+    const auto file = reports::save(result.getText());
+    if (!file.existsAsFile())
+    {
+        diagnostics::log("No se pudo guardar el informe en "_u + reports::getFolder().getFullPathName());
+        speakOnly("No se pudo guardar el informe. Comprueba que la carpeta Documentos se puede escribir."_u);
+        return;
+    }
+
+    diagnostics::log("Informe guardado: "_u + file.getFullPathName());
+    fileOpener(file);
+    speakOnly("Informe guardado en "_u + file.getFullPathName() + " y abierto en el editor de texto."_u);
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::testSpeech()
@@ -933,7 +1456,129 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::openHelp()
     if (helpText.isShowing())
         helpText.grabKeyboardFocus();
     helpText.setCaretPosition(0);
-    speakOnly(shortcuts::makeHelpText());
+    speakOnly(shortcuts::makeHelpText(shortcutProfile()));
+}
+
+//==============================================================================
+juce::String CamiloSpectrumAnalyzerAudioProcessorEditor::makeConciseAnalysisText() const
+{
+    const auto sampleRate = audioProcessor.getSampleRateForDisplay();
+    const auto spectrum = snapshotSpectrum(audioProcessor, 0);
+    juce::String text("Picos: "_u);
+    analysis::SpectralPeak strongest;
+    int strongestBand = -1;
+    bool any = false;
+    for (size_t band = 0; band < Processor::frequencyBandCount; ++band)
+    {
+        const auto peak = analysis::findBandPeak(spectrum.view(), Processor::frequencyBandEdges[band], bandHighEdge(band, sampleRate));
+        if (!peak.valid)
+            continue;
+        text << (any ? ", " : "") << juce::String(frequencyBandNames[band]).toLowerCase() << " " << juce::String(peak.frequency, 0) << " hercios";
+        any = true;
+        if (peak.magnitude > strongest.magnitude)
+        {
+            strongest = peak;
+            strongestBand = static_cast<int>(band);
+        }
+    }
+    if (!any)
+        return "Sin picos."_u;
+    text << ". El más fuerte: "_u << juce::String(strongest.frequency, 1) << " hercios, " << decibelWords(strongest.magnitude) << ".";
+    juce::ignoreUnused(strongestBand);
+    return text;
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::readFullReport()
+{
+    announce(liveReadingNotice() + (concise() ? makeConciseAnalysisText() : makeAnalysisText()));
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::readTopPeaksList()
+{
+    const auto spectrum = snapshotSpectrum(audioProcessor, 0);
+    const auto peaks = analysis::findTopPeaks(spectrum.view());
+    juce::String message;
+    if (concise())
+    {
+        int shown = 0;
+        for (const auto& peak : peaks)
+        {
+            if (!peak.valid || shown >= 5)
+                break;
+            message << (shown == 0 ? "Picos: "_u : juce::String("; ")) << juce::String(peak.frequency, 1) << " hercios, " << decibelWords(peak.magnitude);
+            ++shown;
+        }
+        message << (shown == 0 ? "Sin picos."_u : juce::String("."));
+    }
+    else
+    {
+        message = "DIEZ PICOS DEL ANÁLISIS EN VIVO\nOrdenados de mayor a menor nivel.\n\n"_u;
+        int available = 0;
+        for (int i = 0; i < static_cast<int>(peaks.size()); ++i)
+        {
+            if (!peaks[static_cast<size_t>(i)].valid)
+                continue;
+            ++available;
+            message << "Posición "_u << juce::String(i + 1)
+                    << "\n" << describePeak(peaks[static_cast<size_t>(i)]) << "\n\n";
+        }
+        if (available == 0)
+            message << "No se detectaron picos por encima del umbral de análisis."_u;
+        else if (available < static_cast<int>(peaks.size()))
+            message << "Se encontraron " << available << " picos diferenciados."_u;
+    }
+    announce(liveReadingNotice() + message);
+}
+
+void CamiloSpectrumAnalyzerAudioProcessorEditor::readFundamentalNote()
+{
+    const auto spectrum = snapshotSpectrum(audioProcessor, 0);
+    const auto fundamental = analysis::estimateFundamental(spectrum.view());
+    juce::String message;
+
+    if (!fundamental.valid)
+    {
+        message = concise() ? "Sin nota clara."_u
+                            : "No se pudo estimar una nota fundamental. Reproduce una señal tonal estable y con suficiente nivel."_u;
+    }
+    else
+    {
+        const auto octave = audioProcessor.getMiddleCOctave();
+        const auto note = analysis::describeNote(fundamental.frequency, octave);
+        const auto alternative = fundamental.alternativeFrequency > 0.0
+            ? analysis::describeNote(fundamental.alternativeFrequency, octave) : analysis::NoteInfo();
+
+        if (concise())
+        {
+            message = note.name + ", "
+                    + (std::abs(note.cents) <= 2 ? juce::String("afinada")
+                       : juce::String(std::abs(note.cents)) + (note.cents > 0 ? " cents alta"_u : " cents baja"_u));
+            if (fundamental.alternativeFrequency > 0.0)
+                message << ". Octava dudosa, también "_u << alternative.name;
+            message << ".";
+        }
+        else
+        {
+            message = juce::String("NOTA FUNDAMENTAL ESTIMADA\n\n")
+                    + "Nota: " + note.name + "\n"
+                    + "Frecuencia: " + juce::String(fundamental.frequency, 2) + " hercios\n"
+                    + "Desviación: "_u + (note.cents > 0 ? "+" : "") + juce::String(note.cents) + " cents\n";
+
+            if (fundamental.fundamentalPresent)
+                message << "Nivel estimado: " << juce::String(analysis::magnitudeToDb(fundamental.fundamentalMagnitude), 1) << " dBFS\n";
+            else
+                message << "La frecuencia fundamental no aparece en el espectro; se estimó a partir de sus armónicos.\n"_u;
+
+            if (fundamental.alternativeFrequency > 0.0)
+                message << "Octava dudosa: el espectro también encaja con "_u << alternative.name << " ("
+                        << juce::String(fundamental.alternativeFrequency, 2) << " hercios).\n"_u;
+
+            message << "Armónicos detectados: "_u << fundamental.harmonicsFound
+                    << " de " << fundamental.harmonicsExpected << "\n\n"
+                    << "La detección se basa en la estructura armónica y puede fallar con acordes, percusión, ruido o varias fuentes simultáneas."_u;
+        }
+    }
+    announce(liveReadingNotice() + message);
 }
 
 juce::String CamiloSpectrumAnalyzerAudioProcessorEditor::makeAnalysisText() const
@@ -972,26 +1617,6 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::displayResult(const juce::Strin
     result.setCaretPosition(0);
     if (result.isShowing())
         result.grabKeyboardFocus();
-}
-
-void CamiloSpectrumAnalyzerAudioProcessorEditor::announce(const juce::String& message)
-{
-    // When the last reading did not reach NVDA, say so inside the results box
-    // too: NVDA reads that box natively when it receives focus.
-    auto shown = message;
-    if (speechResultKnown && lastSpeechResult != SpeechBackend::Result::ok)
-        shown = "AVISO: "_u + SpeechBackend::describe(lastSpeechResult) + "\n\n" + message;
-
-    displayResult(shown);
-    lastSpoken = message;
-
-    juce::Component::SafePointer<CamiloSpectrumAnalyzerAudioProcessorEditor> safeThis(this);
-    juce::Timer::callAfterDelay(150, [safeThis, message]
-    {
-        if (auto* editor = safeThis.getComponent())
-            if (editor->speech != nullptr)
-                editor->speech->say(message);
-    });
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::onSpeechResult(SpeechBackend::Result outcome)
@@ -1034,11 +1659,6 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readSelectedBand()
     const auto peak = analysis::findBandPeak(spectrum.view(), Processor::frequencyBandEdges[band],
                                              bandHighEdge(band, sampleRate));
     announce(liveReadingNotice() + makeBandReport(frequencyBandNames[band], peak));
-}
-
-void CamiloSpectrumAnalyzerAudioProcessorEditor::readFullReport()
-{
-    announce(liveReadingNotice() + makeAnalysisText());
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::readCustomFrequency()
@@ -1089,7 +1709,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readHistoryReport()
     juce::String message;
     if (frames == 0)
     {
-        message = "El historial está vacío. Inicia una captura con Ctrl más Alt más Espacio mientras se reproduce audio."_u;
+        message = "El historial está vacío. Inicia una captura con el botón «Iniciar captura» mientras se reproduce audio."_u;
     }
     else
     {
@@ -1123,7 +1743,7 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readHistoryPeaks()
     juce::String message;
     if (frames == 0)
     {
-        message = "El historial está vacío. Inicia una captura con Ctrl más Alt más Espacio mientras se reproduce audio."_u;
+        message = "El historial está vacío. Inicia una captura con el botón «Iniciar captura» mientras se reproduce audio."_u;
     }
     else
     {
@@ -1195,88 +1815,12 @@ void CamiloSpectrumAnalyzerAudioProcessorEditor::readTimelinePoint()
                 message << frequencyBandNames[band] << ": " << juce::String(point.frequencies[band], 2)
                         << " hercios, " << juce::String(analysis::magnitudeToDb(point.magnitudes[band]), 1) << " dBFS\n";
             }
-            message << "Usa Ctrl más Alt más flecha izquierda o derecha para recorrer las posiciones."_u;
+            message << "Para recorrer las porciones usa "_u + shortcuts::modifierPrefix(shortcutProfile()) + "Re Pág y Av Pág."_u;
         }
     }
     refreshStatus();
     announce(pendingTimelineNote + message);
     pendingTimelineNote = {};
-}
-
-void CamiloSpectrumAnalyzerAudioProcessorEditor::moveTimelineSelection(int offset)
-{
-    const auto count = audioProcessor.getTimelinePointCount();
-    if (count <= 0)
-    {
-        readTimelinePoint();
-        return;
-    }
-    if (selectedTimelineIndex < 0)
-        selectedTimelineIndex = offset < 0 ? count - 2 : count - 1;
-    else
-        selectedTimelineIndex = selectedTimelineIndex + offset;
-    selectedTimelineIndex = juce::jlimit(0, count - 1, selectedTimelineIndex);
-    readTimelinePoint();
-}
-
-void CamiloSpectrumAnalyzerAudioProcessorEditor::readFundamentalNote()
-{
-    const auto sampleRate = audioProcessor.getSampleRateForDisplay();
-    const auto spectrum = snapshotSpectrum(audioProcessor, 0);
-    const auto fundamental = analysis::estimateFundamental(spectrum.view());
-    juce::String message;
-
-    if (!fundamental.valid)
-    {
-        message = "No se pudo estimar una nota fundamental. Reproduce una señal tonal estable y con suficiente nivel."_u;
-    }
-    else
-    {
-        const auto note = analysis::describeNote(fundamental.frequency, audioProcessor.getMiddleCOctave());
-
-        message = juce::String("NOTA FUNDAMENTAL ESTIMADA\n\n")
-                + "Nota: " + note.name + "\n"
-                + "Frecuencia: " + juce::String(fundamental.frequency, 2) + " hercios\n"
-                + "Desviación: "_u + (note.cents > 0 ? "+" : "") + juce::String(note.cents) + " cents\n";
-
-        if (fundamental.fundamentalPresent)
-            message << "Nivel estimado: " << juce::String(analysis::magnitudeToDb(fundamental.fundamentalMagnitude), 1) << " dBFS\n";
-        else
-            message << "La frecuencia fundamental no aparece en el espectro; se estimó a partir de sus armónicos.\n"_u;
-
-        if (fundamental.alternativeFrequency > 0.0)
-        {
-            const auto alternative = analysis::describeNote(fundamental.alternativeFrequency, audioProcessor.getMiddleCOctave());
-            message << "Octava dudosa: el espectro también encaja con "_u << alternative.name << " ("
-                    << juce::String(fundamental.alternativeFrequency, 2) << " hercios).\n"_u;
-        }
-
-        message << "Armónicos detectados: "_u << fundamental.harmonicsFound
-                << " de " << fundamental.harmonicsExpected << "\n\n"
-                << "La detección se basa en la estructura armónica y puede fallar con acordes, percusión, ruido o varias fuentes simultáneas."_u;
-    }
-    announce(liveReadingNotice() + message);
-}
-
-void CamiloSpectrumAnalyzerAudioProcessorEditor::readTopPeaksList()
-{
-    const auto spectrum = snapshotSpectrum(audioProcessor, 0);
-    const auto peaks = analysis::findTopPeaks(spectrum.view());
-    juce::String message("DIEZ PICOS DEL ANÁLISIS EN VIVO\nOrdenados de mayor a menor nivel.\n\n"_u);
-    int available = 0;
-    for (int i = 0; i < static_cast<int>(peaks.size()); ++i)
-    {
-        if (!peaks[static_cast<size_t>(i)].valid)
-            continue;
-        ++available;
-        message << "Posición "_u << juce::String(i + 1)
-                << "\n" << describePeak(peaks[static_cast<size_t>(i)]) << "\n\n";
-    }
-    if (available == 0)
-        message << "No se detectaron picos por encima del umbral de análisis."_u;
-    else if (available < static_cast<int>(peaks.size()))
-        message << "Se encontraron " << available << " picos diferenciados."_u;
-    announce(liveReadingNotice() + message);
 }
 
 void CamiloSpectrumAnalyzerAudioProcessorEditor::checkHealth()

@@ -107,6 +107,12 @@ void CamiloSpectrumAnalyzerAudioProcessor::setTimelineWindow(int window) noexcep
     timelineWindow.store(juce::jlimit(0, 2, window), std::memory_order_relaxed);
 }
 
+void CamiloSpectrumAnalyzerAudioProcessor::setUiScalePercent(int percent) noexcept
+{
+    const auto valid = percent >= 175 ? 200 : percent >= 138 ? 150 : percent >= 112 ? 125 : 100;
+    uiScalePercent.store(valid, std::memory_order_relaxed);
+}
+
 double CamiloSpectrumAnalyzerAudioProcessor::getTimelineWindowMilliseconds(int window) const noexcept
 {
     const auto sampleRate = currentSampleRate.load(std::memory_order_relaxed);
@@ -522,6 +528,11 @@ void CamiloSpectrumAnalyzerAudioProcessor::getStateInformation(juce::MemoryBlock
     xml.setAttribute("customFrequency", getCustomFrequency());
     xml.setAttribute("middleCOctave", getMiddleCOctave());
     xml.setAttribute("timelineWindow", getTimelineWindow());
+    xml.setAttribute("conciseReadings", isConciseReadings());
+    xml.setAttribute("shortcutProfile", getShortcutProfile());
+    xml.setAttribute("uiScale", getUiScalePercent());
+    xml.setAttribute("highContrast", isHighContrast());
+    xml.setAttribute("lastTab", getLastTab());
     copyXmlToBinary(xml, destination);
 }
 
@@ -536,6 +547,11 @@ void CamiloSpectrumAnalyzerAudioProcessor::setStateInformation(const void* data,
     setCustomFrequency(frequency > 0.0 ? frequency : 1000.0);
     setMiddleCOctave(xml->getIntAttribute("middleCOctave", 4));
     setTimelineWindow(xml->getIntAttribute("timelineWindow", 1));
+    setConciseReadings(xml->getBoolAttribute("conciseReadings", false));
+    setShortcutProfile(xml->getIntAttribute("shortcutProfile", 0));
+    setUiScalePercent(xml->getIntAttribute("uiScale", 100));
+    setHighContrast(xml->getBoolAttribute("highContrast", false));
+    setLastTab(xml->getIntAttribute("lastTab", 0));
 }
 
 float CamiloSpectrumAnalyzerAudioProcessor::getMagnitude(int bin) const noexcept

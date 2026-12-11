@@ -105,6 +105,21 @@ public:
     // True when the last block came with a usable PPQ position and tempo.
     bool isMusicalPositionAvailable() const noexcept { return musicalPositionAvailable.load(std::memory_order_relaxed); }
 
+    // Interface settings, saved with the project.
+    void setConciseReadings(bool concise) noexcept { conciseReadings.store(concise, std::memory_order_relaxed); }
+    bool isConciseReadings() const noexcept { return conciseReadings.load(std::memory_order_relaxed); }
+    // 0: Ctrl+Alt, 1: Ctrl+Alt+Shift, 2: Ctrl+Shift (see Shortcuts.h).
+    void setShortcutProfile(int profile) noexcept { shortcutProfile.store(juce::jlimit(0, 2, profile), std::memory_order_relaxed); }
+    int getShortcutProfile() const noexcept { return shortcutProfile.load(std::memory_order_relaxed); }
+    // Text size as a percentage: 100, 125, 150 or 200.
+    void setUiScalePercent(int percent) noexcept;
+    int getUiScalePercent() const noexcept { return uiScalePercent.load(std::memory_order_relaxed); }
+    void setHighContrast(bool enabled) noexcept { highContrast.store(enabled, std::memory_order_relaxed); }
+    bool isHighContrast() const noexcept { return highContrast.load(std::memory_order_relaxed); }
+    // The tab the editor opens on (0 to 3).
+    void setLastTab(int tab) noexcept { lastTab.store(juce::jlimit(0, 3, tab), std::memory_order_relaxed); }
+    int getLastTab() const noexcept { return lastTab.load(std::memory_order_relaxed); }
+
     // Settings saved with the project.
     void setCustomFrequency(double hertz) noexcept { customFrequency.store(hertz, std::memory_order_relaxed); }
     double getCustomFrequency() const noexcept { return customFrequency.load(std::memory_order_relaxed); }
@@ -152,6 +167,11 @@ private:
     std::atomic<int> lastBlockSize { 0 };
     std::atomic<bool> musicalPositionAvailable { false };
     std::atomic<int> timelineWindow { 1 };
+    std::atomic<bool> conciseReadings { false };
+    std::atomic<int> shortcutProfile { 0 };
+    std::atomic<int> uiScalePercent { 100 };
+    std::atomic<bool> highContrast { false };
+    std::atomic<int> lastTab { 0 };
 
     struct AtomicTimelinePoint
     {

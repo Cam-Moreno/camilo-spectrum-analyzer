@@ -22,7 +22,7 @@ if (CAMILO_SANITIZE AND NOT MSVC)
     set(CAMILO_SANITIZE_COMPILE_FLAGS "-fsanitize=${CAMILO_SANITIZE};-fno-omit-frame-pointer;-fno-sanitize-recover=all")
     set_source_files_properties(
         Source/PluginProcessor.cpp Source/PluginEditor.cpp Source/SpectrumAnalysis.cpp
-        Source/SpeechService.cpp Source/SpectrumAnalyser.cpp Source/DiagnosticLog.cpp Source/Shortcuts.cpp Tests/AnalyzerTests.cpp
+        Source/SpeechService.cpp Source/SpectrumAnalyser.cpp Source/DiagnosticLog.cpp Source/Shortcuts.cpp Source/Reports.cpp Tests/AnalyzerTests.cpp
         PROPERTIES COMPILE_OPTIONS "${CAMILO_SANITIZE_COMPILE_FLAGS}")
     add_link_options(-fsanitize=${CAMILO_SANITIZE})
 endif()
@@ -62,6 +62,7 @@ target_sources(CamiloSpectrumAnalyzer PRIVATE
     Source/SpectrumAnalyser.cpp
     Source/DiagnosticLog.cpp
     Source/Shortcuts.cpp
+    Source/Reports.cpp
 )
 
 target_compile_features(CamiloSpectrumAnalyzer PUBLIC cxx_std_17)

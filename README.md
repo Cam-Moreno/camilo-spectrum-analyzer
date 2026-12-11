@@ -12,14 +12,15 @@ El paquete incluye la biblioteca oficial NVDA Controller Client de NV Access. El
 - Las lecturas se envían desde un hilo propio, así que un NVDA lento o colgado no puede congelar la interfaz de REAPER. Si llegan varias lecturas seguidas, solo se dice la última, y antes de cada una se interrumpe lo que NVDA siga diciendo. Al cerrar la ventana, el plugin espera como máximo 1,5 s a ese hilo; si NVDA sigue colgado, lo deja terminar solo sin bloquear a REAPER.
 - Una etiqueta de estado ("Estado de NVDA") indica si la última lectura llegó, y si no, por qué: NVDA cerrado, DLL ausente o lectura rechazada. En esos casos el aviso aparece también al principio del cuadro de resultados, que NVDA lee de forma nativa al recibir el foco.
 
-Todos los atajos son `Ctrl+Alt+<tecla>` con el Alt izquierdo (en Windows, la tecla Alt derecha se interpreta como AltGr y no cuenta como Ctrl+Alt) y funcionan desde cualquier pestaña. La lista completa vive en una sola tabla del código (`Shortcuts.cpp`) que alimenta a la vez el teclado y la pestaña Ayuda, así que no puede quedar desactualizada.
+Todos los atajos son `<modificadores>+<tecla>`. Por defecto los modificadores son `Ctrl+Alt` (con el Alt izquierdo: en Windows, la tecla Alt derecha se interpreta como AltGr y no cuenta como Ctrl+Alt). Si REAPER o el controlador de gráficos se quedan alguna combinación, en Ajustes se pueden cambiar todos a la vez por `Ctrl+Alt+Mayús` o `Ctrl+Mayús`. Los atajos funcionan desde cualquier pestaña. La lista completa vive en una sola tabla del código (`Shortcuts.cpp`) que alimenta a la vez el teclado y la pestaña Ayuda, así que no puede quedar desactualizada.
 
 - **Lectura en vivo:** `R` resumen del análisis, `P` diez picos, `N` nota fundamental, `F` ir al campo de frecuencia.
-- **Captura:** `Espacio` iniciar o detener (al detener se lee el informe), `H` informe, `Mayús+P` picos, `B` borrar.
-- **Cronología:** `T` leer la posición seleccionada, `Flecha izquierda` y `Flecha derecha` anterior y siguiente, `Inicio` y `Fin` primera y última, `G` ir al campo «Ir al compás».
-- **Pestañas y ayuda:** `1` a `4` cambian de pestaña, `A` abre y lee la ayuda, `D` diagnóstico, `E` repite la última lectura, `C` copia el resultado.
+- **Captura:** `Espacio` iniciar o detener (al detener se lee el informe), `H` informe, `J` picos, `B` borrar.
+- **Cronología:** `Flecha izquierda` y `Flecha derecha` pulso anterior y siguiente; `Flecha arriba` y `Flecha abajo` compás anterior y siguiente; `Re Pág` y `Av Pág` porción anterior y siguiente; `T` releer la posición actual; `Inicio` y `Fin` primera y última; `G` ir al campo «Ir al compás».
+- **Pestañas y ayuda:** `1` a `4` cambian de pestaña, `A` abre y lee la ayuda, `D` diagnóstico.
+- **Voz y resultados:** `E` repite la última lectura, `S` calla la voz al instante, `M` alterna lecturas completas y concisas, `C` copia el resultado, `I` guarda el resultado en un archivo de texto y lo abre.
 
-Con algunos controladores gráficos de Intel, `Ctrl+Alt+Flecha` puede girar la pantalla; si te pasa, desactiva las teclas rápidas en el panel de gráficos de Intel.
+Con algunos controladores gráficos de Intel, `Ctrl+Alt+Flecha` puede girar la pantalla; si te pasa, cambia los modificadores en Ajustes.
 
 Los atajos funcionan también con el foco en el cuadro de resultados o en el campo de frecuencia. Si REAPER se queda con alguna combinación antes de que llegue al plugin, activa en la ventana del efecto la opción de enviar todo el teclado al plugin; las acciones siguen disponibles con Tab y Enter en los botones.
 
@@ -30,16 +31,24 @@ El cuadro de resultados conserva el cursor de texto para que NVDA pueda recorrer
 La ventana se organiza en tres zonas, de arriba abajo:
 
 1. **Cabecera con la barra de estado.** Una línea que se actualiza sola: si llega audio, la frecuencia de muestreo, el tamaño de la FFT, si hay una captura activa y si NVDA recibe las lecturas.
-2. **Cuatro pestañas** (botones en el orden de tabulación; también `Ctrl+Alt+1` a `4`). Al cambiar de pestaña, NVDA dice su nombre y posición.
+2. **Cuatro pestañas** (botones en el orden de tabulación; con el foco en una pestaña, las flechas izquierda y derecha pasan a la anterior o la siguiente; también `1` a `4` con los modificadores). Al cambiar de pestaña, NVDA dice su nombre y posición, y el plugin recuerda la última pestaña usada.
    - **En vivo:** *Informes en vivo* (resumen completo, diez picos, nota fundamental) y *Consultas puntuales* (una banda concreta; el nivel en una frecuencia que escribes).
-   - **Captura:** un único botón *Iniciar captura / Detener captura* con una línea que cuenta cuántas ventanas y posiciones lleva; *Resultados de la captura* (informe y picos); y *Cronología musical* con navegación (anterior, leer, siguiente, primera, última), la posición actual y un campo *Ir al compás*.
-   - **Ajustes:** resolución y ventana de la cronología, numeración de octavas, estado de NVDA con una prueba de voz, y las herramientas de diagnóstico (leer, copiar al portapapeles, mostrar el archivo de registro).
-   - **Ayuda:** cómo trabajar con el plugin y todos los atajos.
-3. **Resultado.** Un cuadro común, siempre visible, con la última lectura, y los botones *Repetir lectura* y *Copiar resultado*.
+   - **Captura:** un único botón *Iniciar captura / Detener captura* con una línea que cuenta cuántas ventanas y posiciones lleva; *Resultados de la captura* (informe y picos); y *Cronología musical* con navegación por compás y por pulso, la posición actual y un campo *Ir al compás*.
+   - **Ajustes:** cronología (resolución y ventana), lecturas y notas (completas o concisas, numeración de octavas), apariencia (tamaño del texto y contraste), modificadores de los atajos, voz (estado de NVDA y prueba) y diagnóstico (leer, copiar al portapapeles, mostrar el archivo de registro).
+   - **Ayuda:** cómo trabajar con el plugin y todos los atajos, con los modificadores que estén elegidos.
+3. **Resultado.** Un cuadro común, siempre visible, con la última lectura, y los botones *Repetir lectura*, *Callar voz*, *Copiar resultado* y *Guardar informe*.
 
-Los controles de otras pestañas no existen para el teclado ni para el lector de pantalla mientras no estén visibles, así que Tab solo recorre lo que corresponde. La ventana es redimensionable (mínimo 880×640). La resolución y la ventana de la cronología, la última frecuencia consultada y la numeración de octavas se guardan con el proyecto.
+Los controles de otras pestañas no existen para el teclado ni para el lector de pantalla mientras no estén visibles, así que Tab solo recorre lo que corresponde. La ventana es redimensionable (mínimo 880×740).
+
+**Lecturas concisas.** En Ajustes, o con `M`, las lecturas pasan de informes completos a una frase corta con lo esencial ("La 3, 4 cents alta"; "Compás 5, pulso 2: 440,0 hercios, menos 12 decibelios (medios graves)."). Afecta al resumen en vivo, los diez picos, la nota fundamental y la cronología. `S` (o el botón *Callar voz*) silencia la voz de NVDA al instante y descarta lo que estuviera esperando su turno.
+
+**Informes en archivo.** `I` (o *Guardar informe*) escribe el resultado en `Documentos\Camilo Spectrum Analyzer\Informes\informe-<fecha>.txt` (UTF-8 con marca de orden de bytes y finales de línea de Windows, para que el Bloc de notas muestre bien las tildes) y lo abre en el programa de texto de Windows, donde NVDA permite recorrerlo por palabras, líneas y búsqueda. Nunca sobrescribe un informe anterior.
+
+**Apariencia.** Tamaño del texto (100, 125, 150 o 200 %), que agranda toda la ventana, y alto contraste (fondo negro, texto blanco y detalles amarillos). Una ventana más grande necesita más espacio en pantalla.
 
 **Numeración de octavas.** Por defecto el Do central (MIDI 60, 261,63 Hz) se llama "Do 4", como en el estándar MIDI. Los teclados Yamaha lo llaman "Do 3"; hay un selector para elegir la convención.
+
+Se guardan con el proyecto: la resolución y la ventana de la cronología, la última frecuencia consultada, la numeración de octavas, las lecturas concisas, los modificadores de los atajos, el tamaño del texto, el contraste y la última pestaña.
 
 ### Historial acumulado
 
@@ -51,6 +60,7 @@ Mientras la captura está activa, el hilo de audio acumula cada ventana espectra
   - *Detalle temporal*: 93 ms y 10,8 Hz por paso; una lectura nueva cada 23 ms.
 
   Una ventana corta sigue mucho mejor los cambios dentro del pulso (en las pruebas, un tono que cambia a mitad de cada pulso se separa 113 veces mejor con la equilibrada que con la larga, que lo mezcla casi por completo), pero distingue peor las notas graves: con 5,4 o 10,8 Hz por paso, las notas por debajo de unos 100 Hz pueden confundirse entre sí. Cada posición guarda la duración de su ventana, y la posición registrada es el centro de esa ventana. Elegir resoluciones de 1 % o 5 % del pulso solo tiene sentido con las ventanas cortas.
+- **Tres niveles de lectura.** Cada posición de la cronología es una *porción* (el detalle más fino). Un *pulso* y un *compás* agrupan sus porciones y se leen como resumen: el pico más fuerte de cada banda dentro del pulso o del compás (y, en el compás, en qué pulso suena). Las flechas izquierda y derecha recorren pulsos, arriba y abajo compases, Re Pág y Av Pág porciones, y «Ir al compás» salta a un compás y lee su resumen. Al llegar al primero o al último se avisa.
 - **Número de compás.** El wrapper VST3 de JUCE no recibe el número de compás del host, así que se calcula a partir del PPQ suponiendo una métrica constante y que el compás 1 empieza en el PPQ 0. Los cambios de tempo no afectan, pero sí los cambios de compás y el desfase de inicio de proyecto de REAPER. Contrasta el compás con la regla de REAPER.
 - El promedio es una media temporal de magnitudes espectrales, no una medición RMS. El máximo es un peak-hold por frecuencia y puede combinar instantes distintos.
 - Borrar, iniciar y detener son seguros frente al hilo de audio: si un borrado coincide con una ventana en proceso, el hilo de audio repite el borrado en el siguiente bloque.
@@ -97,7 +107,7 @@ El plugin escribe un registro de texto en `%APPDATA%\Camilo Spectrum Analyzer\di
 - robustez: tamaños de bloque de 1 a 65 536 muestras (con el mismo resultado en todos), frecuencias de muestreo de 8 a 384 kHz, mono, NaN, infinitos, desnormales, silencio, saturación y catorce tipos de datos absurdos del host;
 - aviso de audio ausente, servicio de voz (la última lectura gana, errores visibles, backend colgado), octava dudosa del detector de nota y registro de diagnóstico (rotación, escritura desde varios hilos, ubicación no escribible, informe del editor);
 - concurrencia: el hilo de audio y la interfaz trabajando a la vez durante 90 s de audio simulado;
-- interfaz: pestañas (por atajo y por botón), tabla de atajos (todos se ejecutan, ninguno se repite, la ayuda los menciona), barra de estado y estado de la captura, navegación por la cronología (primera, última, anterior, siguiente, ir al compás), repetir y copiar, nombre y descripción de cada control para el lector de pantalla, textos con tildes, bloqueo de edición del cuadro de resultados y diseño: a cuatro tamaños de ventana y en cada pestaña, ningún control se sale, se solapa o queda sin sitio para su texto;
+- interfaz: pestañas (por atajo, por botón y con las flechas), perfiles de modificadores (cada atajo de la tabla se ejecuta en cada perfil, y los demás perfiles no hacen nada), lecturas concisas, callar la voz, guardar informes (archivo, codificación, carpeta no escribible), apariencia y ajustes guardados, navegación por pulsos, compases y porciones, y además: tabla de atajos (todos se ejecutan, ninguno se repite, la ayuda los menciona), barra de estado y estado de la captura, navegación por la cronología (primera, última, anterior, siguiente, ir al compás), repetir y copiar, nombre y descripción de cada control para el lector de pantalla, textos con tildes, bloqueo de edición del cuadro de resultados y diseño: a cuatro tamaños de ventana y en cada pestaña, ningún control se sale, se solapa o queda sin sitio para su texto;
 - coste de procesamiento (se exige solo en compilaciones optimizadas).
 
 ```
@@ -117,6 +127,8 @@ TSAN_OPTIONS=suppressions=Tests/tsan.supp ./build-tsan/CamiloAnalyzerTests
 `Tests/tsan.supp` suprime únicamente un fallo interno de `juce::Thread` en JUCE 8.0.6 (marca el hilo como terminado antes de soltar su propio mutex); el proyecto no usa `juce::Thread`.
 
 GitHub Actions ejecuta estas pruebas en un trabajo aparte (`analysis-tests`) en Linux, normales y con AddressSanitizer + UBSan, ThreadSanitizer y una pasada optimizada de tiempos (esta última es informativa). No dependen de Windows ni de REAPER.
+
+Las pruebas incluyen una regla que se aprendió por las malas: un `Processor` ocupa varios megabytes (los espectros compartidos con la interfaz están dimensionados para la FFT más grande), así que nunca debe crearse en la pila; los anfitriones lo crean en el montón.
 
 ## Compilación
 

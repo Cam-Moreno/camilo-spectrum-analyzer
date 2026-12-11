@@ -22,6 +22,8 @@ public:
 
     virtual ~SpeechBackend() = default;
     virtual Result speak(const juce::String& message) = 0;
+    // Stops whatever is being said right now. Called on the worker thread, like speak().
+    virtual void cancel() {}
 
     static juce::String describe(Result result);
 };
@@ -44,6 +46,8 @@ public:
     ~SpeechService();
 
     void say(const juce::String& message);
+    // Drops anything waiting to be said and stops the voice that is speaking.
+    void cancel();
 
     struct State; // internal; public only so the worker function can name it
 

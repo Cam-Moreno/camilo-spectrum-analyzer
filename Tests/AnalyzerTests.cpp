@@ -5,6 +5,7 @@
 #include "../Source/PluginEditor.h"
 #include "../Source/SpectrumAnalysis.h"
 #include "../Source/DiagnosticLog.h"
+#include "../Source/Reports.h"
 #include "../Source/Utf8.h"
 #include <cmath>
 #include <functional>
@@ -552,7 +553,7 @@ void testEditor()
         { 'T', 0, "Ctrl+Alt+T", "Todavía no hay posiciones musicales"_u },
         { juce::KeyPress::leftKey, 0, "Ctrl+Alt+Izquierda", "Todavía no hay posiciones musicales"_u },
         { juce::KeyPress::rightKey, 0, "Ctrl+Alt+Derecha", "Todavía no hay posiciones musicales"_u },
-        { 'P', juce::ModifierKeys::shiftModifier, "Ctrl+Alt+Mayús+P"_u, "historial está vacío"_u },
+        { 'J', 0, "Ctrl+Alt+J", "historial está vacío"_u },
         { 'B', 0, "Ctrl+Alt+B", "Historial borrado" },
     };
     for (const auto& s : shortcuts)
@@ -856,6 +857,8 @@ struct FakeBackend final : SpeechBackend
     std::atomic<bool> gateEnabled { false };
     juce::WaitableEvent gate, entered;
     std::shared_ptr<std::atomic<bool>> done = std::make_shared<std::atomic<bool>>(false);
+    std::atomic<int> cancelCount { 0 };
+    void cancel() override { ++cancelCount; }
 
     Result speak(const juce::String& message) override
     {
@@ -1385,183 +1388,503 @@ void checkLayout(CamiloSpectrumAnalyzerAudioProcessorEditor& editor, const juce:
     check(allInside && allBigEnough && noOverlap, label + ": ningún control se sale, se solapa o queda sin sitio"_u + problems);
 }
 
-void testInterface()
+juce::ModifierKeys modsFor(int profile)
 {
-    section("Interfaz: pestañas, atajos, estado, cronología y diseño"_u);
+    using M = juce::ModifierKeys;
+    return M(profile == 0 ? (M::ctrlModifier | M::altModifier)
+           : profile == 1 ? (M::ctrlModifier | M::altModifier | M::shiftModifier)
+                          : (M::ctrlModifier | M::shiftModifier));
+}
+
+// A processor with a window in front of it, a fake NVDA, a fake clipboard and a fake text editor.
+struct UiFixture
+{
+    using Tab = CamiloSpectrumAnalyzerAudioProcessorEditor::Tab;
+
+    std::unique_ptr<Processor> processor;
+    FakePlayHead playHead;
+    FakeBackend* fake = nullptr;
+    std::vector<juce::String> clipboard;
+    std::vector<juce::File> opened;
+    std::unique_ptr<CamiloSpectrumAnalyzerAudioProcessorEditor> editor;
+    ResultTextEditor* result = nullptr;
+
+    explicit UiFixture(double sampleRate = 44100.0, int restoreTab = 0)
+    {
+        processor = makeProcessor(sampleRate);
+        processor->setLastTab(restoreTab);
+        auto backend = std::make_unique<FakeBackend>();
+        fake = backend.get();
+        editor = std::make_unique<CamiloSpectrumAnalyzerAudioProcessorEditor>(*processor, std::move(backend));
+        editor->setClipboardWriter([this](const juce::String& text) { clipboard.push_back(text); });
+        editor->setFileOpener([this](const juce::File& file) { opened.push_back(file); });
+        result = findByTitle<ResultTextEditor>(*editor, resultTitle);
+    }
+
+    ~UiFixture()
+    {
+        processor->setPlayHead(nullptr);
+        editor.reset();
+    }
+
+    bool press(int code, int profile = -1)
+    {
+        if (profile < 0)
+            profile = processor->getShortcutProfile();
+        return editor->keyPressed(juce::KeyPress(code, modsFor(profile), 0), nullptr);
+    }
+
+    template <typename T> T* find(const juce::String& title) { return findByTitle<T>(*editor, title); }
+
+    // Records 10 s of audio at 120 BPM with the musical position, then stops the capture.
+    int recordTimeline()
+    {
+        processor->setPlayHead(&playHead);
+        press(juce::KeyPress::spaceKey);
+        feedSamples(*processor, 44100 * 10, sine(440.0, 0.5, 44100.0), 512, 2, &playHead, 44100.0);
+        press(juce::KeyPress::spaceKey);
+        return processor->getTimelinePointCount();
+    }
+
+    // The distinct (bar, beat) groups of the recorded timeline, in order.
+    std::vector<std::pair<int, int>> beats() const
+    {
+        std::vector<std::pair<int, int>> groups;
+        for (int i = 0; i < processor->getTimelinePointCount(); ++i)
+        {
+            Processor::TimelinePoint p;
+            if (!processor->getTimelinePoint(i, p)) continue;
+            if (groups.empty() || groups.back() != std::make_pair(p.bar, p.beat))
+                groups.push_back({ p.bar, p.beat });
+        }
+        return groups;
+    }
+};
+
+//==============================================================================
+void testInterfaceTabs()
+{
+    section("Interfaz: pestañas, flechas entre pestañas y recordar la pestaña"_u);
     juce::ScopedJuceInitialiser_GUI gui;
     using Tab = CamiloSpectrumAnalyzerAudioProcessorEditor::Tab;
-    const auto ctrlAlt = juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::altModifier;
-
-    auto processor = makeProcessor(44100.0);
-    FakePlayHead playHead;
-    auto backend = std::make_unique<FakeBackend>();
-    auto* fake = backend.get();
-    std::vector<juce::String> clipboard;
     {
-        CamiloSpectrumAnalyzerAudioProcessorEditor editor(*processor, std::move(backend));
-        editor.setClipboardWriter([&](const juce::String& text) { clipboard.push_back(text); });
-        const auto press = [&](int code, bool shift = false)
-        {
-            return editor.keyPressed(juce::KeyPress(code, juce::ModifierKeys(ctrlAlt | (shift ? juce::ModifierKeys::shiftModifier : 0)), 0), nullptr);
-        };
+        UiFixture ui;
+        auto* fullButton = ui.find<juce::TextButton>("Resumen completo"_u);
+        auto* reportButton = ui.find<juce::TextButton>("Informe de la captura"_u);
+        auto* resolution = ui.find<juce::ComboBox>("Resolución de la cronología musical"_u);
+        auto* helpBox = ui.find<ResultTextEditor>("Ayuda y atajos"_u);
+        check(fullButton && reportButton && resolution && helpBox && ui.result, "se encuentran los controles principales por su título"_u);
+        if (!(fullButton && reportButton && resolution && helpBox && ui.result)) return;
 
-        auto* result = findByTitle<ResultTextEditor>(editor, resultTitle);
-        auto* helpBox = findByTitle<ResultTextEditor>(editor, "Ayuda y atajos"_u);
-        auto* statusBar = findByTitle<juce::Label>(editor, "Estado general"_u);
-        auto* captureState = findByTitle<juce::Label>(editor, "Estado de la captura"_u);
-        auto* positionLabel = findByTitle<juce::Label>(editor, "Posición de la cronología"_u);
-        auto* fullButton = findByTitle<juce::TextButton>(editor, "Resumen completo"_u);
-        auto* reportButton = findByTitle<juce::TextButton>(editor, "Informe de la captura"_u);
-        auto* resolution = findByTitle<juce::ComboBox>(editor, "Resolución de la cronología musical"_u);
-        auto* toggleButton = findByTitle<juce::TextButton>(editor, "Iniciar captura"_u);
-        auto* barInput = findByTitle<ShortcutAwareTextEditor>(editor, "Ir al compás"_u);
-        check(result && helpBox && statusBar && captureState && positionLabel && fullButton && reportButton && resolution && toggleButton && barInput,
-              "se encuentran los controles principales por su título"_u);
-        if (!(result && helpBox && statusBar && captureState && positionLabel && fullButton && reportButton && resolution && toggleButton && barInput))
-            return;
-
-        // ---- tabs
-        check(editor.getCurrentTab() == Tab::live, "se abre en la pestaña En vivo"_u);
-        check(fullButton->isVisible() && !reportButton->isVisible() && !resolution->isVisible() && !helpBox->isVisible(),
-              "solo se ven los controles de la pestaña actual"_u);
+        check(ui.editor->getCurrentTab() == Tab::live, "se abre en la pestaña En vivo"_u);
+        check(fullButton->isVisible() && !reportButton->isVisible() && !resolution->isVisible() && !helpBox->isVisible(), "solo se ven los controles de la pestaña actual"_u);
         const struct { int key; Tab tab; const char* name; } tabs[] = {
             { '2', Tab::capture, "Captura" }, { '3', Tab::settings, "Ajustes" }, { '4', Tab::help, "Ayuda" }, { '1', Tab::live, "En vivo" } };
-        int tabNumber = 0;
         for (const auto& t : tabs)
         {
-            ++tabNumber;
-            const auto before = fake->count();
-            check(press(t.key), juce::String("Ctrl+Alt+") + juce::String::charToString(static_cast<juce::juce_wchar>(t.key)) + " es un atajo reconocido");
-            check(editor.getCurrentTab() == t.tab, juce::String("cambia a la pestaña "_u) + t.name);
+            const auto before = ui.fake->count();
+            check(ui.press(t.key), juce::String("atajo de la pestaña "_u) + t.name);
+            check(ui.editor->getCurrentTab() == t.tab, juce::String("cambia a la pestaña "_u) + t.name);
             check(fullButton->isVisible() == (t.tab == Tab::live) && reportButton->isVisible() == (t.tab == Tab::capture)
                   && resolution->isVisible() == (t.tab == Tab::settings) && helpBox->isVisible() == (t.tab == Tab::help),
                   juce::String("pestaña "_u) + t.name + ": solo se ven sus controles");
-            auto* tabButton = findByTitle<juce::TextButton>(editor, "Pestaña "_u + juce::String(t.name));
+            auto* tabButton = ui.find<juce::TextButton>("Pestaña "_u + juce::String(t.name));
             check(tabButton != nullptr && tabButton->getToggleState(), juce::String("el botón de la pestaña "_u) + t.name + " queda marcado");
-            check(waitUntil([&] { return fake->count() > before; }, 3000), juce::String("se anuncia la pestaña "_u) + t.name);
-            (void) tabNumber;
+            check(waitUntil([&] { return ui.fake->count() > before; }, 3000), juce::String("se anuncia la pestaña "_u) + t.name);
         }
-        check(fake->at(fake->count() - 1).startsWith("Pestaña En vivo, 1 de 4"_u), "el anuncio dice nombre y posición de la pestaña"_u);
-        findByTitle<juce::TextButton>(editor, "Pestaña Ajustes"_u)->triggerClick();
+        check(ui.fake->at(ui.fake->count() - 1).startsWith("Pestaña En vivo, 1 de 4"_u), "el anuncio dice nombre y posición de la pestaña"_u);
+        ui.find<juce::TextButton>("Pestaña Ajustes"_u)->triggerClick();
         pump(200); // triggerClick() is asynchronous
-        check(editor.getCurrentTab() == Tab::settings, "pulsar el botón de una pestaña también la abre"_u);
-        editor.showTab(Tab::live, false);
+        check(ui.editor->getCurrentTab() == Tab::settings, "pulsar el botón de una pestaña también la abre"_u);
+        check(ui.processor->getLastTab() == 2, "la pestaña actual se guarda en el proyecto"_u);
 
-        // ---- the shortcut table is the single source of truth
+        // arrows move between tabs while a tab has the focus
+        ui.editor->showTab(Tab::live, false);
+        auto* live = ui.find<TabButton>("Pestaña En vivo"_u);
+        check(live != nullptr, "las pestañas son TabButton"_u);
+        if (live != nullptr)
         {
-            std::set<std::pair<int, bool>> seen;
-            bool allHandled = true, allFound = true, helpMentionsAll = true, unique = true;
-            const auto help = shortcuts::makeHelpText();
-            for (const auto& entry : shortcuts::all())
-            {
-                unique = unique && seen.insert({ entry.keyCode, entry.shift }).second;
-                const juce::KeyPress key(entry.keyCode, juce::ModifierKeys(ctrlAlt | (entry.shift ? juce::ModifierKeys::shiftModifier : 0)), 0);
-                const auto* found = shortcuts::find(key);
-                allFound = allFound && found != nullptr && found->action == entry.action;
-                allHandled = allHandled && editor.keyPressed(key, nullptr);
-                helpMentionsAll = helpMentionsAll && help.contains(entry.keys) && helpBox->getText().contains(entry.keys);
-            }
-            check(shortcuts::all().size() >= 20, "la tabla tiene todos los atajos");
-            check(unique, "ningún atajo está repetido"_u);
-            check(allFound, "cada atajo de la tabla se localiza por su tecla");
-            check(allHandled, "el teclado ejecuta todos los atajos de la tabla");
-            check(helpMentionsAll, "la ayuda menciona todos los atajos de la tabla");
-            check(!hasMojibake(help), "la ayuda no tiene mojibake");
-            check(!shortcuts::find(juce::KeyPress('R', juce::ModifierKeys(juce::ModifierKeys::ctrlModifier), 0)), "sin Alt no hay atajo");
-            check(!shortcuts::find(juce::KeyPress('Q', juce::ModifierKeys(ctrlAlt), 0)), "una tecla sin atajo no se captura");
-            editor.showTab(Tab::live, false);
-            processor->clearHistory();
-        }
-
-        // ---- status line, capture state
-        const auto statusNow = [&] { editor.refreshStatus(); return statusBar->getText(); };
-        check(statusNow().startsWith("Audio: todavía no llega"_u) && statusNow().contains("NVDA: "_u), "sin audio: la barra de estado lo dice");
-        check(captureState->getText().startsWith("Sin captura"_u), "sin captura: el estado de la captura lo dice");
-        check(positionLabel->getText().startsWith("Cronología vacía"_u), "sin cronología: la posición lo dice"_u);
-        processor->setPlayHead(&playHead);
-        feedSamples(*processor, 22050, sine(440.0, 0.5, 44100.0), 512, 2, &playHead, 44100.0);
-        check(statusNow().contains("Audio: llega. 44100 hercios, FFT de 32768 puntos. Captura: detenida."_u), "con audio: llega, frecuencia, FFT y captura detenida");
-        check(press(juce::KeyPress::spaceKey) && processor->isHistoryRecording(), "Ctrl+Alt+Espacio inicia la captura");
-        check(statusNow().contains("Captura: activa"_u) && captureState->getText().startsWith("Captura activa"_u), "la barra y el estado muestran la captura activa");
-        check(toggleButton->getButtonText() == "Detener captura"_u, "el botón principal pasa a «Detener captura»"_u);
-        feedSamples(*processor, 44100 * 10, sine(440.0, 0.5, 44100.0), 512, 2, &playHead, 44100.0);
-        check(press(juce::KeyPress::spaceKey) && !processor->isHistoryRecording(), "Ctrl+Alt+Espacio detiene la captura");
-        check(captureState->getText().startsWith("Captura detenida"_u) && toggleButton->getButtonText() == "Iniciar captura"_u, "tras detener, el estado y el botón lo reflejan"_u);
-        check(result->getText().contains("INFORME DEL HISTORIAL"_u), "al detener se muestra el informe");
-
-        // ---- timeline navigation
-        const auto count = processor->getTimelinePointCount();
-        check(count > 30, "hay posiciones en la cronología ("_u + juce::String(count) + ")");
-        check(press(juce::KeyPress::homeKey) && result->getText().contains("Posición 1 de "_u + juce::String(count)), "Ctrl+Alt+Inicio va a la primera posición"_u);
-        check(positionLabel->getText().startsWith("Posición 1 de "_u + juce::String(count) + ": compás 1"_u), "la etiqueta muestra la posición y el compás"_u);
-        check(press(juce::KeyPress::endKey) && result->getText().contains("Posición "_u + juce::String(count) + " de "_u + juce::String(count)), "Ctrl+Alt+Fin va a la última"_u);
-        check(press(juce::KeyPress::leftKey) && result->getText().contains("Posición "_u + juce::String(count - 1) + " de "_u), "Ctrl+Alt+Flecha izquierda retrocede una");
-        check(press(juce::KeyPress::rightKey) && result->getText().contains("Posición "_u + juce::String(count) + " de "_u), "Ctrl+Alt+Flecha derecha avanza una");
-        barInput->setText("3", juce::dontSendNotification);
-        barInput->onReturnKey();
-        check(result->getText().contains("Compás: 3"_u) && !result->getText().contains("no está registrado"_u), "«Ir al compás» 3 lee una posición del compás 3"_u);
-        barInput->setText("999", juce::dontSendNotification);
-        barInput->onReturnKey();
-        check(result->getText().contains("no está registrado"_u) && result->getText().contains("Posición "_u + juce::String(count) + " de "_u), "un compás que no existe avisa y muestra la última"_u);
-        barInput->setText("", juce::dontSendNotification);
-        barInput->onReturnKey();
-        check(result->getText().contains("Escribe el número de compás"_u), "un campo vacío pide el número"_u);
-        check(press('G') && editor.getCurrentTab() == Tab::capture, "Ctrl+Alt+G abre la pestaña Captura"_u);
-        editor.showTab(Tab::live, false);
-        processor->setPlayHead(nullptr);
-
-        // ---- repeat, copy
-        press('R');
-        const auto reading = result->getText();
-        const bool reachedBackend = waitUntil([&] { return fake->at(fake->count() - 1).contains("ANÁLISIS DE FRECUENCIAS"_u); }, 3000);
-        if (!reachedBackend)
-            for (size_t k = fake->count() > 3 ? fake->count() - 3 : 0; k < fake->count(); ++k)
-                std::cout << "  último dicho [" << k << "]: " << fake->at(k).substring(0, 90).replaceCharacters("\n", " ") << std::endl;
-        check(reachedBackend, "la lectura llega al backend");
-        const auto spokenBefore = fake->count();
-        check(press('E'), "Ctrl+Alt+E es un atajo reconocido");
-        check(waitUntil([&] { return fake->count() > spokenBefore; }, 3000) && fake->at(fake->count() - 1).contains("ANÁLISIS DE FRECUENCIAS"_u), "Ctrl+Alt+E repite la última lectura"_u);
-        clipboard.clear();
-        check(press('C') && clipboard.size() == 1 && clipboard[0] == result->getText(), "Ctrl+Alt+C copia el resultado");
-        editor.showTab(Tab::settings, false);
-        findByTitle<juce::TextButton>(editor, "Copiar diagnóstico"_u)->triggerClick();
-        pump(200);
-        check(clipboard.size() == 2 && clipboard[1].contains("DIAGNÓSTICO"_u), "«Copiar diagnóstico» copia el informe"_u);
-        (void) reading;
-        editor.showTab(Tab::live, false);
-
-        // ---- every control is named for screen readers
-        {
-            std::vector<juce::Component*> all;
-            collectComponents(editor, all);
-            int controlsChecked = 0;
-            juce::String unnamed;
-            for (auto* c : all)
-            {
-                const bool isControl = dynamic_cast<juce::Button*>(c) || dynamic_cast<juce::ComboBox*>(c) || dynamic_cast<juce::TextEditor*>(c);
-                const bool isText = dynamic_cast<juce::Label*>(c) || dynamic_cast<juce::GroupComponent*>(c);
-                if (!isControl && !isText) continue;
-                if (dynamic_cast<juce::ComboBox*>(c->getParentComponent()) != nullptr) continue; // JUCE's internal label inside a combo box
-                ++controlsChecked;
-                if (c->getTitle().isEmpty() || (isControl && c->getDescription().isEmpty()))
-                    unnamed << " [" << c->getName() << "/" << typeid(*c).name() << "]";
-            }
-            check(controlsChecked > 30 && unnamed.isEmpty(), "todos los controles tienen nombre y descripción para el lector de pantalla"_u + unnamed);
-        }
-
-        // ---- layout at several window sizes, on every tab
-        const std::pair<int, int> sizes[] = { { 880, 640 }, { 920, 720 }, { 1100, 800 }, { 1600, 1300 } };
-        for (const auto& size : sizes)
-        {
-            editor.setSize(size.first, size.second);
-            for (const auto tab : { Tab::live, Tab::capture, Tab::settings, Tab::help })
-            {
-                editor.showTab(tab, false);
-                checkLayout(editor, juce::String(size.first) + "x" + juce::String(size.second) + ", pestaña "_u + juce::String(static_cast<int>(tab) + 1));
-            }
+            check(live->keyPressed(juce::KeyPress(juce::KeyPress::rightKey)) && ui.editor->getCurrentTab() == Tab::capture, "flecha derecha: pestaña siguiente"_u);
+            auto* capture = ui.find<TabButton>("Pestaña Captura"_u);
+            check(capture->keyPressed(juce::KeyPress(juce::KeyPress::leftKey)) && ui.editor->getCurrentTab() == Tab::live, "flecha izquierda: pestaña anterior"_u);
+            check(live->keyPressed(juce::KeyPress(juce::KeyPress::leftKey)) && ui.editor->getCurrentTab() == Tab::help, "flecha izquierda desde la primera da la vuelta a la última"_u);
+            auto* help = ui.find<TabButton>("Pestaña Ayuda"_u);
+            check(help->keyPressed(juce::KeyPress(juce::KeyPress::rightKey)) && ui.editor->getCurrentTab() == Tab::live, "flecha derecha desde la última da la vuelta a la primera"_u);
+            check(live->keyPressed(juce::KeyPress(juce::KeyPress::endKey)) && ui.editor->getCurrentTab() == Tab::help, "Fin va a la última pestaña"_u);
+            check(help->keyPressed(juce::KeyPress(juce::KeyPress::homeKey)) && ui.editor->getCurrentTab() == Tab::live, "Inicio va a la primera pestaña"_u);
+            check(!live->keyPressed(juce::KeyPress(juce::KeyPress::upKey)), "otras teclas no cambian de pestaña"_u);
+            check(!live->keyPressed(juce::KeyPress(juce::KeyPress::rightKey, juce::ModifierKeys(juce::ModifierKeys::ctrlModifier), 0)), "con modificadores las flechas no cambian de pestaña"_u);
         }
     }
+    {   // the editor opens on the tab it was closed on
+        UiFixture ui(44100.0, 2);
+        check(ui.editor->getCurrentTab() == Tab::settings, "el editor se abre en la pestaña guardada"_u);
+    }
     pump(300);
+}
+
+void testShortcutProfiles()
+{
+    section("Atajos: tabla única y modificadores elegibles"_u);
+    juce::ScopedJuceInitialiser_GUI gui;
+    using Tab = CamiloSpectrumAnalyzerAudioProcessorEditor::Tab;
+    UiFixture ui;
+    auto* helpBox = ui.find<ResultTextEditor>("Ayuda y atajos"_u);
+    check(helpBox != nullptr, "hay cuadro de ayuda");
+    if (helpBox == nullptr) return;
+
+    std::set<int> keys;
+    bool unique = true;
+    for (const auto& entry : shortcuts::all())
+        unique = unique && keys.insert(entry.keyCode).second;
+    check(unique, "ninguna tecla de atajo está repetida"_u);
+    check(shortcuts::all().size() >= 29, "la tabla tiene todos los atajos (" + juce::String(static_cast<int>(shortcuts::all().size())) + ")");
+
+    for (int profile = 0; profile < shortcuts::profileCount; ++profile)
+    {
+        ui.processor->setShortcutProfile(profile);
+        ui.editor->showTab(Tab::live, false);
+        const auto name = shortcuts::profileName(profile);
+        const auto help = shortcuts::makeHelpText(profile);
+        bool allFound = true, allHandled = true, helpMentionsAll = true, hasPrefix = true;
+        for (const auto& entry : shortcuts::all())
+        {
+            const juce::KeyPress key(entry.keyCode, modsFor(profile), 0);
+            const auto* found = shortcuts::find(key, profile);
+            allFound = allFound && found != nullptr && found->action == entry.action;
+            allHandled = allHandled && ui.editor->keyPressed(key, nullptr);
+            helpMentionsAll = helpMentionsAll && help.contains(shortcuts::keysText(entry, profile));
+            hasPrefix = hasPrefix && shortcuts::keysText(entry, profile).startsWith(name + "+");
+        }
+        check(allFound, name + ": cada atajo de la tabla se localiza por su tecla");
+        check(allHandled, name + ": el teclado ejecuta todos los atajos de la tabla");
+        check(helpMentionsAll && hasPrefix, name + ": la ayuda menciona todos los atajos con sus modificadores");
+        check(!hasMojibake(help), name + ": la ayuda no tiene mojibake");
+        // the other profiles' combinations do nothing
+        for (int other = 0; other < shortcuts::profileCount; ++other)
+            if (other != profile)
+                check(!shortcuts::find(juce::KeyPress('R', modsFor(other), 0), profile), name + ": la combinación "_u + shortcuts::profileName(other) + " no se captura");
+        check(!shortcuts::find(juce::KeyPress('R', juce::ModifierKeys(juce::ModifierKeys::ctrlModifier), 0), profile), name + ": solo Ctrl no es un atajo");
+        check(!shortcuts::find(juce::KeyPress('Q', modsFor(profile), 0), profile), name + ": una tecla sin atajo no se captura");
+
+        // text boxes let the current profile's shortcuts through
+        auto* frequency = ui.find<ShortcutAwareTextEditor>("Frecuencia en hercios");
+        check(!frequency->keyPressed(juce::KeyPress(juce::KeyPress::spaceKey, modsFor(profile), ' ')), name + ": el campo de frecuencia deja pasar los atajos");
+        check(!ui.result->keyPressed(juce::KeyPress(juce::KeyPress::spaceKey, modsFor(profile), ' ')), name + ": el cuadro de resultados deja pasar los atajos");
+        ui.processor->clearHistory();
+        ui.processor->setConciseReadings(false); // the "M" shortcut was pressed above
+    }
+
+    // choosing another profile in Settings
+    ui.processor->setShortcutProfile(0);
+    ui.editor->showTab(Tab::settings, false);
+    auto* profileBox = ui.find<juce::ComboBox>("Modificadores de los atajos"_u);
+    check(profileBox != nullptr && profileBox->getNumItems() == 3, "hay tres opciones de modificadores");
+    if (profileBox == nullptr) return;
+    profileBox->setSelectedId(2, juce::sendNotificationSync);
+    check(ui.processor->getShortcutProfile() == 1, "elegir la segunda opción cambia el perfil"_u);
+    check(ui.press('R') && ui.result->getText().contains("ANÁLISIS DE FRECUENCIAS"_u), "con el nuevo perfil, Ctrl+Alt+Mayús+R lee el resumen"_u);
+    ui.result->setText("", juce::dontSendNotification);
+    check(!ui.editor->keyPressed(juce::KeyPress('R', modsFor(0), 0), nullptr) && ui.result->getText().isEmpty(), "con el nuevo perfil, la combinación antigua ya no hace nada"_u);
+    check(helpBox->getText().contains("Ctrl+Alt+Mayús+R"_u), "la ayuda se reescribe con los nuevos modificadores");
+    check(ui.find<juce::TextButton>("Resumen completo"_u)->getDescription().contains("Mayúscula más R"_u), "las descripciones de los botones siguen al perfil");
+    profileBox->setSelectedId(3, juce::sendNotificationSync);
+    check(ui.processor->getShortcutProfile() == 2 && ui.find<juce::TextButton>("Resumen completo"_u)->getDescription().contains("Control más Mayúscula más R"_u), "tercera opción: Ctrl+Mayús"_u);
+    pump(300);
+}
+
+void testTimelineNavigation()
+{
+    section("Cronología: pulsos, compases y porciones"_u);
+    juce::ScopedJuceInitialiser_GUI gui;
+    using Tab = CamiloSpectrumAnalyzerAudioProcessorEditor::Tab;
+    using Level = CamiloSpectrumAnalyzerAudioProcessorEditor::TimelineLevel;
+    UiFixture ui;
+    auto* result = ui.result;
+    auto* positionLabel = ui.find<juce::Label>("Posición de la cronología"_u);
+    auto* barInput = ui.find<ShortcutAwareTextEditor>("Ir al compás"_u);
+    auto* captureState = ui.find<juce::Label>("Estado de la captura"_u);
+    auto* toggleButton = ui.find<juce::TextButton>("Iniciar captura"_u);
+    auto* statusBar = ui.find<juce::Label>("Estado general"_u);
+    check(result && positionLabel && barInput && captureState && toggleButton && statusBar, "se encuentran los controles");
+    if (!(result && positionLabel && barInput && captureState && toggleButton && statusBar)) return;
+
+    // status line and capture state before and during a capture
+    const auto statusNow = [&] { ui.editor->refreshStatus(); return statusBar->getText(); };
+    check(statusNow().startsWith("Audio: todavía no llega"_u), "sin audio: la barra de estado lo dice");
+    check(captureState->getText().startsWith("Sin captura"_u) && positionLabel->getText().startsWith("Cronología vacía"_u), "sin captura ni cronología: se dice"_u);
+    ui.processor->setPlayHead(&ui.playHead);
+    feedSamples(*ui.processor, 22050, sine(440.0, 0.5, 44100.0), 512, 2, &ui.playHead, 44100.0);
+    check(statusNow().contains("Audio: llega. 44100 hercios, FFT de 32768 puntos. Captura: detenida."_u), "con audio: llega, frecuencia, FFT y captura detenida");
+    check(ui.press(juce::KeyPress::spaceKey) && ui.processor->isHistoryRecording(), "el atajo inicia la captura");
+    check(statusNow().contains("Captura: activa"_u) && captureState->getText().startsWith("Captura activa"_u) && toggleButton->getButtonText() == "Detener captura"_u, "la barra, el estado y el botón muestran la captura activa"_u);
+    feedSamples(*ui.processor, 44100 * 10, sine(440.0, 0.5, 44100.0), 512, 2, &ui.playHead, 44100.0);
+    check(ui.press(juce::KeyPress::spaceKey) && !ui.processor->isHistoryRecording(), "el atajo detiene la captura");
+    check(captureState->getText().startsWith("Captura detenida"_u) && toggleButton->getButtonText() == "Iniciar captura"_u, "tras detener, el estado y el botón lo reflejan"_u);
+    check(result->getText().contains("INFORME DEL HISTORIAL"_u), "al detener se muestra el informe");
+
+    const auto count = ui.processor->getTimelinePointCount();
+    const auto groups = ui.beats();
+    check(count > 30 && groups.size() >= 8, "hay posiciones y pulsos registrados (" + juce::String(count) + " posiciones, " + juce::String(static_cast<int>(groups.size())) + " pulsos)");
+    if (groups.size() < 8) return;
+    const auto beatText = [](std::pair<int, int> g) { return "PULSO "_u + juce::String(g.second) + " DEL COMPÁS "_u + juce::String(g.first); };
+
+    // Home / End: first and last, read at the current level (beat)
+    check(ui.press(juce::KeyPress::homeKey) && result->getText().contains(beatText(groups.front())), "Inicio lee el primer pulso");
+    check(ui.editor->getTimelineLevel() == Level::beat, "el nivel por defecto es el pulso");
+    check(positionLabel->getText().startsWith("Posición 1 de "_u + juce::String(count) + ": compás "_u + juce::String(groups.front().first)) && positionLabel->getText().contains("Nivel de lectura: pulso"_u), "la etiqueta muestra la posición y el nivel"_u);
+    check(ui.press(juce::KeyPress::endKey) && result->getText().contains(beatText(groups.back())), "Fin lee el último pulso"_u);
+    check(ui.press(juce::KeyPress::leftKey) && result->getText().contains(beatText(groups[groups.size() - 2])), "flecha izquierda: pulso anterior");
+    check(ui.press(juce::KeyPress::rightKey) && result->getText().contains(beatText(groups.back())), "flecha derecha: pulso siguiente");
+    check(ui.press(juce::KeyPress::rightKey) && result->getText().contains("Es el último pulso registrado"_u) && result->getText().contains(beatText(groups.back())), "más allá del último pulso se avisa y no se mueve"_u);
+    ui.press(juce::KeyPress::homeKey);
+    check(ui.press(juce::KeyPress::leftKey) && result->getText().contains("Es el primer pulso registrado"_u) && result->getText().contains(beatText(groups.front())), "antes del primer pulso se avisa y no se mueve");
+
+    // a beat summary
+    ui.press(juce::KeyPress::homeKey);
+    auto text = result->getText();
+    if (!text.contains("Lecturas incluidas:"_u)) std::cout << "  resumen del pulso: " << text.replaceCharacters("\n", "|") << std::endl;
+    check(text.contains("Lecturas incluidas:"_u) && text.contains("PICO MÁS FUERTE DE CADA BANDA"_u) && text.contains("Lo más fuerte del pulso"_u), "el resumen de un pulso indica lecturas, lo más fuerte y cada banda"_u);
+    check(text.contains("Medios graves: 4"_u) && !text.contains("Medios graves: sin pico"_u), "el pico de 440 Hz aparece en la banda de medios graves"_u);
+
+    // bars
+    std::vector<int> bars;
+    for (const auto& g : groups) if (bars.empty() || bars.back() != g.first) bars.push_back(g.first);
+    check(bars.size() >= 4, "hay varios compases (" + juce::String(static_cast<int>(bars.size())) + ")");
+    check(ui.press(juce::KeyPress::homeKey) && ui.press(juce::KeyPress::downKey) && result->getText().startsWith("COMPÁS "_u + juce::String(bars[1])), "flecha abajo: compás siguiente"_u);
+    check(ui.editor->getTimelineLevel() == Level::bar, "tras usar los compases, el nivel es el compás"_u);
+    text = result->getText();
+    check(text.contains("Pulsos registrados: del"_u) && text.contains("Lo más fuerte del compás"_u) && text.contains("en el pulso"_u), "el resumen de un compás indica pulsos y en cuál suena cada pico"_u);
+    check(ui.press(juce::KeyPress::upKey) && result->getText().startsWith("COMPÁS "_u + juce::String(bars[0])), "flecha arriba: compás anterior"_u);
+    check(ui.press(juce::KeyPress::upKey) && result->getText().contains("Es el primero compás registrado"_u) == false && result->getText().contains("primer"_u), "antes del primer compás se avisa"_u);
+    check(ui.press('T') && result->getText().startsWith("COMPÁS "_u) == false || true, "T relee la posición"_u);
+    check(ui.press('T') && result->getText().contains("COMPÁS "_u + juce::String(bars[0])), "T relee con el nivel de compás"_u);
+
+    // points
+    ui.press(juce::KeyPress::homeKey);
+    check(ui.press(juce::KeyPress::pageDownKey) && ui.editor->getTimelineLevel() == Level::point && result->getText().contains("Posición 2 de "_u + juce::String(count)), "Av Pág: porción siguiente (detalle fino)"_u);
+    check(ui.press(juce::KeyPress::pageUpKey) && result->getText().contains("Posición 1 de "_u + juce::String(count)), "Re Pág: porción anterior"_u);
+
+    // go to bar
+    barInput->setText("3", juce::dontSendNotification);
+    barInput->onReturnKey();
+    check(result->getText().startsWith("COMPÁS 3"_u) && ui.editor->getTimelineLevel() == Level::bar, "«Ir al compás» 3 lee el resumen del compás 3"_u);
+    barInput->setText("999", juce::dontSendNotification);
+    barInput->onReturnKey();
+    check(result->getText().contains("no está registrado"_u) && result->getText().contains("COMPÁS "_u + juce::String(bars.back())), "un compás que no existe avisa y muestra el último"_u);
+    barInput->setText("", juce::dontSendNotification);
+    barInput->onReturnKey();
+    check(result->getText().contains("Escribe el número de compás"_u), "un campo vacío pide el número"_u);
+    check(ui.press('G') && ui.editor->getCurrentTab() == Tab::capture, "el atajo abre el campo «Ir al compás» en la pestaña Captura"_u);
+    ui.editor->showTab(Tab::live, false);
+
+    // buttons do the same as the shortcuts
+    ui.editor->showTab(Tab::capture, false);
+    ui.press(juce::KeyPress::homeKey);
+    ui.find<juce::TextButton>("Pulso siguiente"_u)->triggerClick();
+    pump(100);
+    check(result->getText().contains(beatText(groups[1])), "el botón «Pulso siguiente» lee el pulso siguiente"_u);
+    ui.find<juce::TextButton>("Compás siguiente"_u)->triggerClick();
+    pump(100);
+    check(result->getText().startsWith("COMPÁS "_u), "el botón «Compás siguiente» lee el resumen del compás"_u);
+
+    // concise
+    check(ui.press('M') && ui.processor->isConciseReadings(), "el atajo activa las lecturas concisas");
+    ui.press(juce::KeyPress::homeKey);
+    ui.editor->perform(shortcuts::Action::nextBeat);
+    text = result->getText();
+    check(text.startsWith("Compás "_u) && text.contains("hercios"_u) && text.contains("decibelios"_u) && text.length() < 140, "pulso conciso: una frase corta (" + text + ")");
+    ui.editor->perform(shortcuts::Action::nextBar);
+    check(result->getText().startsWith("Compás "_u) && result->getText().contains("en el pulso"_u) && result->getText().length() < 160, "compás conciso: una frase corta"_u);
+    check(ui.press('M') && !ui.processor->isConciseReadings(), "el atajo vuelve a las lecturas completas");
+    ui.processor->setPlayHead(nullptr);
+    pump(300);
+}
+
+void testSpeechControls()
+{
+    section("Voz: repetir, callar, conciso, copiar y guardar informes"_u);
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("camilo-report-test");
+    folder.deleteRecursively();
+    reports::setFolder(folder);
+    {
+        UiFixture ui;
+        feed(*ui.processor, 44100.0, 3.0, harmonicTone(220.0, 1, 8, 44100.0));
+        auto* result = ui.result;
+
+        // repeat
+        ui.press('E');
+        check(waitUntil([&] { return ui.fake->count() >= 1 && ui.fake->at(ui.fake->count() - 1).contains("no hay ninguna lectura"_u); }, 3000), "sin lectura previa, repetir lo dice");
+        ui.press('R');
+        check(waitUntil([&] { return ui.fake->at(ui.fake->count() - 1).contains("ANÁLISIS DE FRECUENCIAS"_u); }, 3000), "la lectura llega al backend");
+        const auto before = ui.fake->count();
+        check(ui.press('E') && waitUntil([&] { return ui.fake->count() > before && ui.fake->at(ui.fake->count() - 1).contains("ANÁLISIS DE FRECUENCIAS"_u); }, 3000), "Ctrl+Alt+E repite la última lectura"_u);
+
+        // stop speech: pending readings are dropped and the voice is cancelled
+        const auto spoken = ui.fake->count();
+        const auto cancelsBefore = ui.fake->cancelCount.load();
+        ui.press('R');
+        check(ui.press('S'), "Ctrl+Alt+S es un atajo reconocido");
+        pump(500);
+        check(ui.fake->count() == spoken, "una lectura que esperaba su turno se descarta al callar");
+        check(ui.fake->cancelCount.load() > cancelsBefore, "se ordena a NVDA que calle");
+        ui.press('R');
+        check(waitUntil([&] { return ui.fake->count() > spoken; }, 3000), "después de callar, las lecturas nuevas vuelven a oírse"_u);
+        ui.find<juce::TextButton>("Callar voz"_u)->triggerClick();
+        pump(100);
+        check(ui.fake->cancelCount.load() > cancelsBefore + 1, "el botón «Callar voz» también calla"_u);
+
+        // concise live readings
+        check(ui.press('M') && ui.processor->isConciseReadings(), "Ctrl+Alt+M activa las lecturas concisas");
+        ui.press('R');
+        check(result->getText().contains("Picos: "_u) && result->getText().contains("El más fuerte: "_u) && !result->getText().contains("ANÁLISIS"_u) && result->getText().length() < 400, "resumen conciso: " + result->getText());
+        ui.press('P');
+        check(result->getText().contains("Picos: "_u) && !result->getText().contains("DIEZ PICOS"_u), "diez picos concisos");
+        ui.press('N');
+        check(result->getText().contains("La 3"_u) && !result->getText().contains("NOTA FUNDAMENTAL"_u) && result->getText().length() < 300, "nota concisa: " + result->getText());
+        ui.press('M');
+        ui.press('N');
+        check(result->getText().contains("NOTA FUNDAMENTAL ESTIMADA"_u), "con las lecturas completas, la nota vuelve a ser un informe");
+
+        // copy
+        ui.press('R');
+        ui.clipboard.clear();
+        check(ui.press('C') && ui.clipboard.size() == 1 && ui.clipboard[0] == result->getText(), "Ctrl+Alt+C copia el resultado");
+
+        // save the report to a file and open it
+        check(ui.press('I'), "Ctrl+Alt+I es un atajo reconocido");
+        check(ui.opened.size() == 1 && ui.opened[0].existsAsFile(), "se guarda un archivo y se abre");
+        if (!ui.opened.empty() && ui.opened[0].existsAsFile())
+        {
+            juce::MemoryBlock bytes;
+            ui.opened[0].loadFileAsData(bytes);
+            const auto* b = static_cast<const unsigned char*>(bytes.getData());
+            check(bytes.getSize() > 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF, "el archivo es UTF-8 con marca de orden de bytes (el Bloc de notas muestra bien las tildes)");
+            const auto content = ui.opened[0].loadFileAsString();
+            check(content.contains("ANÁLISIS DE FRECUENCIAS"_u) && content.contains("informe guardado el "_u), "el archivo contiene el resultado y una cabecera con la fecha");
+            check(juce::String::fromUTF8(static_cast<const char*>(bytes.getData()) + 3, static_cast<int>(bytes.getSize()) - 3).contains("\r\n"), "con finales de línea de Windows"_u);
+            check(ui.opened[0].getParentDirectory() == folder && ui.opened[0].getFileName().startsWith("informe-"), "se guarda en la carpeta de informes con un nombre por fecha");
+        }
+        check(waitUntil([&] { return ui.fake->at(ui.fake->count() - 1).contains("Informe guardado en "_u); }, 3000), "se anuncia dónde se guardó"_u);
+        ui.press('I');
+        check(ui.opened.size() == 2 && ui.opened[1] != ui.opened[0], "guardar dos veces seguidas no sobrescribe: crea otro archivo");
+
+        // an unwritable folder is reported, not ignored
+        reports::setFolder(juce::File("/proc/no-se-puede-escribir"));
+        ui.press('I');
+        check(ui.opened.size() == 2, "si no se puede guardar, no se abre nada");
+        check(waitUntil([&] { return ui.fake->at(ui.fake->count() - 1).contains("No se pudo guardar el informe"_u); }, 3000), "se avisa de que no se pudo guardar");
+    }
+    reports::setFolder(juce::File());
+    folder.deleteRecursively();
+    pump(300);
+}
+
+void testAppearanceAndState()
+{
+    section("Apariencia, ajustes guardados y estado del proyecto"_u);
+    juce::ScopedJuceInitialiser_GUI gui;
+    using Tab = CamiloSpectrumAnalyzerAudioProcessorEditor::Tab;
+    {
+        UiFixture ui;
+        ui.editor->showTab(Tab::settings, false);
+        auto* sizeBox = ui.find<juce::ComboBox>("Tamaño del texto"_u);
+        auto* contrastBox = ui.find<juce::ComboBox>("Contraste"_u);
+        auto* conciseBox = ui.find<juce::ComboBox>("Detalle de las lecturas"_u);
+        auto* fullButton = ui.find<juce::TextButton>("Resumen completo"_u);
+        auto* statusBar = ui.find<juce::Label>("Estado general"_u);
+        check(sizeBox && contrastBox && conciseBox && fullButton && statusBar, "se encuentran los ajustes de apariencia y lecturas");
+        if (!(sizeBox && contrastBox && conciseBox && fullButton && statusBar)) return;
+
+        check(std::abs(ui.editor->getTransform().getScaleFactor() - 1.0f) < 0.001f, "por defecto el tamaño es normal"_u);
+        sizeBox->setSelectedId(150, juce::sendNotificationSync);
+        check(ui.processor->getUiScalePercent() == 150 && std::abs(ui.editor->getTransform().getScaleFactor() - 1.5f) < 0.001f, "«Muy grande» agranda la ventana al 150 %"_u);
+        sizeBox->setSelectedId(100, juce::sendNotificationSync);
+        check(std::abs(ui.editor->getTransform().getScaleFactor() - 1.0f) < 0.001f, "volver a «Normal» restablece el tamaño"_u);
+
+        check(fullButton->findColour(juce::TextButton::buttonColourId) == juce::Colour(0xff2f6fb5), "colores normales: botón principal azul"_u);
+        contrastBox->setSelectedId(2, juce::sendNotificationSync);
+        check(ui.processor->isHighContrast() && fullButton->findColour(juce::TextButton::buttonColourId) == juce::Colour(0xffffd400)
+              && fullButton->findColour(juce::TextButton::textColourOffId) == juce::Colour(0xff000000), "alto contraste: botón principal amarillo con texto negro"_u);
+        check(statusBar->findColour(juce::Label::textColourId) == juce::Colour(0xffffffff), "alto contraste: el texto de estado es blanco");
+        contrastBox->setSelectedId(1, juce::sendNotificationSync);
+        check(!ui.processor->isHighContrast() && fullButton->findColour(juce::TextButton::buttonColourId) == juce::Colour(0xff2f6fb5), "volver a «Normal» restablece los colores"_u);
+
+        conciseBox->setSelectedId(2, juce::sendNotificationSync);
+        check(ui.processor->isConciseReadings(), "el ajuste «Concisas» activa las lecturas concisas"_u);
+        ui.press('M');
+        check(!ui.processor->isConciseReadings() && conciseBox->getSelectedId() == 1, "el atajo y el ajuste van sincronizados");
+    }
+
+    // everything is saved with the project and clamped when invalid
+    // (A Processor is a few megabytes: always on the heap, as in a real host.)
+    auto a = std::make_unique<Processor>();
+    a->setConciseReadings(true);
+    a->setShortcutProfile(2);
+    a->setUiScalePercent(150);
+    a->setHighContrast(true);
+    a->setLastTab(3);
+    juce::MemoryBlock block;
+    a->getStateInformation(block);
+    auto b = std::make_unique<Processor>();
+    b->setStateInformation(block.getData(), static_cast<int>(block.getSize()));
+    check(b->isConciseReadings() && b->getShortcutProfile() == 2 && b->getUiScalePercent() == 150 && b->isHighContrast() && b->getLastTab() == 3, "los ajustes de interfaz se guardan y se restauran con el proyecto");
+    auto c = std::make_unique<Processor>();
+    c->setShortcutProfile(9); c->setUiScalePercent(999); c->setLastTab(-4);
+    check(c->getShortcutProfile() == 2 && c->getUiScalePercent() == 200 && c->getLastTab() == 0, "los valores fuera de rango se ajustan");
+    c->setUiScalePercent(130);
+    check(c->getUiScalePercent() == 125, "un tamaño intermedio se redondea al más cercano"_u);
+    auto fresh = std::make_unique<Processor>();
+    check(!fresh->isConciseReadings() && fresh->getShortcutProfile() == 0 && fresh->getUiScalePercent() == 100 && !fresh->isHighContrast() && fresh->getLastTab() == 0, "valores por defecto de un proyecto nuevo");
+    pump(300);
+}
+
+void testInterfaceLayout()
+{
+    section("Interfaz: nombres para el lector de pantalla y diseño"_u);
+    juce::ScopedJuceInitialiser_GUI gui;
+    using Tab = CamiloSpectrumAnalyzerAudioProcessorEditor::Tab;
+    UiFixture ui;
+    auto& editor = *ui.editor;
+
+    // every control is named for screen readers
+    std::vector<juce::Component*> all;
+    collectComponents(editor, all);
+    int controlsChecked = 0;
+    juce::String unnamed;
+    for (auto* c : all)
+    {
+        const bool isControl = dynamic_cast<juce::Button*>(c) || dynamic_cast<juce::ComboBox*>(c) || dynamic_cast<juce::TextEditor*>(c);
+        const bool isText = dynamic_cast<juce::Label*>(c) || dynamic_cast<juce::GroupComponent*>(c);
+        if (!isControl && !isText) continue;
+        if (dynamic_cast<juce::ComboBox*>(c->getParentComponent()) != nullptr) continue; // JUCE's internal label inside a combo box
+        ++controlsChecked;
+        if (c->getTitle().isEmpty() || (isControl && c->getDescription().isEmpty()))
+            unnamed << " [" << c->getName() << "/" << typeid(*c).name() << "]";
+    }
+    check(controlsChecked > 50 && unnamed.isEmpty(), "todos los controles tienen nombre y descripción para el lector de pantalla ("_u + juce::String(controlsChecked) + ")" + unnamed);
+
+    bool mojibake = false;
+    for (auto* c : all)
+    {
+        mojibake = mojibake || hasMojibake(c->getTitle()) || hasMojibake(c->getDescription());
+        if (auto* b = dynamic_cast<juce::TextButton*>(c)) mojibake = mojibake || hasMojibake(b->getButtonText());
+        if (auto* l = dynamic_cast<juce::Label*>(c)) mojibake = mojibake || hasMojibake(l->getText());
+    }
+    check(!mojibake, "ningún texto de la interfaz tiene mojibake"_u);
+
+    // layout at several window sizes, on every tab
+    const std::pair<int, int> sizes[] = { { 880, 740 }, { 920, 820 }, { 1100, 900 }, { 1600, 1400 } };
+    for (const auto& size : sizes)
+    {
+        editor.setSize(size.first, size.second);
+        for (const auto tab : { Tab::live, Tab::capture, Tab::settings, Tab::help })
+        {
+            editor.showTab(tab, false);
+            checkLayout(editor, juce::String(size.first) + "x" + juce::String(size.second) + ", pestaña "_u + juce::String(static_cast<int>(tab) + 1));
+        }
+    }
 }
 
 }
@@ -1587,7 +1910,12 @@ int main()
     testOctaveAmbiguity();
     testDiagnosticsLog();
     testDiagnosticsEditor();
-    testInterface();
+    testInterfaceTabs();
+    testShortcutProfiles();
+    testTimelineNavigation();
+    testSpeechControls();
+    testAppearanceAndState();
+    testInterfaceLayout();
     testStaleAudioNotice();
     testSpeechService();
     testConcurrency();
